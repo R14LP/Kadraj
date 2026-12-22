@@ -789,6 +789,9 @@ impl App {
                 if s.obs_error {
                     ui.colored_label(ALERT, "Sanal kamerayı başka bir program kullanıyor.");
                 }
+                if s.desk.cam.known {
+                    self.switch(ui, &mut s);
+                }
                 if self.demo {
                     if fill(ui, "Denemeyi bitir", false) {
                         self.stop = true;
@@ -797,6 +800,24 @@ impl App {
                     self.leave = true;
                 }
             });
+        });
+    }
+    /// Switches the camera itself on and off.
+    fn switch(&mut self, ui: &mut Ui, s: &mut State) {
+        let off = s.desk.cam.want_off.unwrap_or(s.desk.cam.off);
+        ui.add_enabled_ui(s.desk.leaving.is_none(), |ui| {
+            let t = match &s.desk.leaving {
+                Some(t) => t,
+                _ if off => "Kamerayı aç",
+                _ => "Kamerayı kapat",
+            };
+            if fill(ui, t, off) {
+                if off {
+                    s.desk.cam.want_off = Some(false);
+                } else {
+                    self.power = true;
+                }
+            }
         });
     }
     /// What is needed every day.
@@ -894,12 +915,15 @@ impl App {
                     spots(ui, s, free);
                 }
             });
-            card(ui, 12, |ui| self.camera(ui, s));
+            let cam = &s.desk.cam;
+            // Nothing to show if the camera has no night mode.
+            if !cam.known || cam.night.is_some() || !cam.msg.is_empty() {
+                card(ui, 12, |ui| self.camera(ui, s));
+            }
         }
     }
     /// Settings inside the camera.
     fn camera(&mut self, ui: &mut Ui, s: &mut State) {
-        let leaving = s.desk.leaving.clone();
         let cam = &mut s.desk.cam;
         if cam.known {
             if let Some(now) = cam.want_night.or(cam.night) {
@@ -912,21 +936,6 @@ impl App {
                     }
                 });
             }
-            let off = cam.want_off.unwrap_or(cam.off);
-            ui.add_enabled_ui(leaving.is_none(), |ui| {
-                let t = match &leaving {
-                    Some(t) => t,
-                    _ if off => "Kamerayı aç",
-                    _ => "Kamerayı kapat",
-                };
-                if fill(ui, t, off) {
-                    if off {
-                        cam.want_off = Some(false);
-                    } else {
-                        self.power = true;
-                    }
-                }
-            });
         } else if !cam.alive {
             ui.small("Gece modu ve kamerayı kapatma için Tapo uygulamasına girdiğin TP-Link hesabının şifresi gerekir. Şifre ağa gönderilmez, bu bilgisayarda şifreli saklanır.");
             ui.add(
