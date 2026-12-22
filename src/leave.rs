@@ -1,4 +1,5 @@
-//! Closing in order: turn to the waiting position, switch the camera off, end the connection.
+//! Switching the camera off in order: turn to the waiting position, wait until it is there, then
+//! switch off. The same order ends the connection.
 use super::*;
 
 /// Waits until `done` is true. False if the time is over or the connection has ended.
@@ -17,18 +18,24 @@ fn wait(sh: &Shared, limit: u64, done: impl Fn(&State) -> bool) -> bool {
         thread::sleep(ms(30));
     }
 }
-pub fn start(sh: Shared, ctx: egui::Context) {
+/// `end` also ends the connection. It can be asked for while the camera is already on its way.
+pub fn start(sh: Shared, ctx: egui::Context, end: bool) {
     {
         let mut s = sh.lock().unwrap();
-        if !s.run || s.desk.leaving.is_some() {
+        if !s.run {
+            return;
+        }
+        if end {
+            // Nobody watches any more. A recording is finished and saved.
+            s.desk.ending = true;
+            s.cast = false;
+            s.desk.record = false;
+            s.desk.photo = None;
+        }
+        if s.desk.leaving.is_some() {
             return;
         }
         s.desk.leaving = Some("Kamera hazırlanıyor…".into());
-        // Nobody watches any more. A recording is finished and saved.
-        s.cast = false;
-        s.desk.record = false;
-        s.desk.photo = None;
-        s.desk.privacy = false;
         s.desk.frozen = None;
         s.stop_follow();
         s.manual();
@@ -39,28 +46,33 @@ pub fn start(sh: Shared, ctx: egui::Context) {
     thread::spawn(move || {
         let res = run(&sh, &ctx);
         let mut s = sh.lock().unwrap();
+        s.desk.leaving = None;
         // The user may have ended the connection in the meantime.
-        if s.run {
+        if s.run && s.desk.ending {
             s.desk.failed = res.is_err();
-            s.message = res.err().unwrap_or("Kamera kapatıldı.").into();
+            s.message = res.err().unwrap_or_default().into();
             s.frame = None;
             s.run = false;
+        } else if s.run {
+            s.notify(res.err().unwrap_or("Kamera kapatıldı"));
         }
         drop(s);
-        ctx.request_repaint();
+        tray::redraw(&ctx);
     });
 }
 fn run(sh: &Shared, ctx: &egui::Context) -> Result<(), &'static str> {
     let say = |t: &str| {
         sh.lock().unwrap().desk.leaving = Some(t.into());
-        ctx.request_repaint();
+        tray::redraw(ctx);
     };
     // Right after connecting, the camera settings may still be on their way.
     wait(sh, 10_000, |s| s.desk.cam.known || !s.desk.cam.alive);
+    let switch = |s: &State| !s.desk.ending || s.desk.lib.shut;
     let turn = {
         let mut s = sh.lock().unwrap();
         let ready = s.precise && !s.lost && s.desk.motor_live && !s.desk.cam.off;
-        let at = s.home().filter(|_| ready);
+        let wanted = switch(&s) || s.desk.lib.home_exit;
+        let at = s.home().filter(|_| ready && wanted);
         s.desk.go = at;
         at.is_some()
     };
@@ -72,14 +84,11 @@ fn run(sh: &Shared, ctx: &egui::Context) -> Result<(), &'static str> {
     {
         let mut s = sh.lock().unwrap();
         // The user has ended the connection at once.
-        if !s.run {
+        if !s.run || !switch(&s) || s.desk.cam.off {
             return Ok(());
         }
         if !s.desk.cam.known {
-            return Err("Kamera kapatılamadı. Kamera bölümünde TP-Link şifresini gir.");
-        }
-        if s.desk.cam.off {
-            return Ok(());
+            return Err("Kamera kapatılamadı. TP-Link şifresi girilmemiş veya kabul edilmedi.");
         }
         s.desk.cam.want_off = Some(true);
     }

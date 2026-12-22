@@ -1,6 +1,7 @@
 use super::*;
 use egui::*;
 use keys::*;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 const GREEN: Color32 = Color32::from_rgb(145, 255, 65);
 const BLACK: Color32 = Color32::from_rgb(7, 9, 8);
 const SURFACE: Color32 = Color32::from_rgb(17, 20, 18);
@@ -17,6 +18,8 @@ struct Settings {
     speed: f32,
     binds: [Bind; N],
     lib: studio::Library,
+    /// The note about the icon next to the clock was shown.
+    told: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -26,6 +29,7 @@ impl Default for Settings {
             speed: 1.,
             binds: defaults(),
             lib: Default::default(),
+            told: false,
         }
     }
 }
@@ -92,7 +96,7 @@ fn btn(ui: &mut Ui, t: &str, w: f32, h: f32, on: bool) -> Response {
     res
 }
 fn fill(ui: &mut Ui, t: &str, on: bool) -> bool {
-    btn(ui, t, ui.available_width(), 42., on).clicked()
+    btn(ui, t, ui.available_width(), 38., on).clicked()
 }
 fn card(ui: &mut Ui, margin: i8, f: impl FnOnce(&mut Ui)) {
     Frame::new()
@@ -118,7 +122,7 @@ fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str, password: boo
     ui.add(
         TextEdit::singleline(value)
             .password(password)
-            .hint_text(hint)
+            .hint_text(text(hint, 15., Color32::from_gray(112)))
             .desired_width(f32::INFINITY)
             .margin(Margin::symmetric(12, 10)),
     );
@@ -161,8 +165,12 @@ pub struct App {
     enable: bool,
     /// End the connection in order after this frame.
     leave: bool,
-    /// Close the window when that is done.
-    quit: bool,
+    /// Switch the camera off after this frame.
+    power: bool,
+    /// Go back to the connection page after this frame.
+    stop: bool,
+    /// The list of positions is being edited.
+    arrange: bool,
 }
 impl App {
     pub fn with_gl(cc: &eframe::CreationContext<'_>) -> Self {
@@ -172,6 +180,10 @@ impl App {
             .as_ref()
             .and_then(|gl| preview::Preview::new(gl).ok())
             .map(|p| Arc::new(Mutex::new(p)));
+        tray::attach(app.shared.clone(), cc.egui_ctx.clone());
+        if let Ok(RawWindowHandle::Win32(h)) = cc.window_handle().map(|h| h.as_raw()) {
+            tray::start(h.hwnd.get());
+        }
         // One attempt per start. Repeating a rejected password can lock the camera account.
         if let Some(a) = account::Account::load() {
             app.user = a.user.clone();
@@ -228,6 +240,17 @@ impl App {
         ));
         app
     }
+    /// Leaves only the icon next to the clock. The window does not work while it is hidden, so
+    /// everything open is finished first.
+    fn hide(&mut self) -> bool {
+        if self.dirty.take().is_some() {
+            self.save_cfg();
+        }
+        (self.show_keys, self.help, self.editing, self.release) = (false, false, false, false);
+        (self.recording, self.arrow, self.drag_pos) = (None, None, None);
+        self.keys.lock().unwrap().paused = false;
+        tray::hide()
+    }
     fn save_cfg(&self) {
         let _ = std::fs::write(
             file("ayarlar.json"),
@@ -274,6 +297,9 @@ impl App {
             speed: self.cfg.speed.clamp(0.25, 3.),
             ..Default::default()
         }));
+        if !demo {
+            tray::attach(self.shared.clone(), ctx.clone());
+        }
         let c = Camera {
             ip,
             user: self.user.trim().into(),
@@ -382,10 +408,11 @@ impl App {
                     field(ui, "Parola", &mut self.pass, "", true);
                     ui.add_space(3.);
                     let half = (ui.available_width() - 8.) / 2.;
+                    ui.label(text("Görüntü kalitesi", 14., SUB));
                     ui.horizontal(|ui| {
-                        for (i, t) in [(1, "Ana akış"), (2, "Düşük bant")] {
+                        for (i, t) in [(1, "Yüksek"), (2, "Düşük")] {
                             if btn(ui, t, half, 34., self.cfg.stream == i)
-                                .on_hover_text(format!("RTSP /stream{i}"))
+                                .on_hover_text(["2304 × 1296", "Yavaş ağ veya bilgisayar için"][i as usize - 1])
                                 .clicked()
                             {
                                 self.cfg.stream = i;
@@ -396,27 +423,18 @@ impl App {
                     if fill(ui, "Bağlan", true) {
                         go = Some(false);
                     }
-                    if fill(ui, "Kamerasız dene", false) {
-                        go = Some(true);
-                    }
-                    if self.saved.is_some() && ui.button("Kayıtlı hesabı sil").clicked() {
-                        account::Account::forget();
-                        self.saved = None;
-                        self.user.clear();
-                        self.pass.clear();
-                        self.cloud.clear();
-                    }
-                    let ip = self.cfg.ip.trim().parse::<Ipv4Addr>().ok();
-                    if let Some(ip) = ip.filter(|i| i.is_private() && !self.cloud.is_empty()) {
-                        if ui
-                            .button("Kapalı kamerayı aç")
-                            .on_hover_text("Kamera kapalıyken görüntü gelmez.")
-                            .clicked()
-                        {
-                            self.error.clear();
-                            tapo::wake(ip, self.cloud.clone(), self.shared.clone(), ui.ctx().clone());
+                    ui.horizontal(|ui| {
+                        if ui.link("Kamerasız dene").clicked() {
+                            go = Some(true);
                         }
-                    }
+                        if self.saved.is_some() && ui.link("Kayıtlı hesabı sil").clicked() {
+                            account::Account::forget();
+                            self.saved = None;
+                            self.user.clear();
+                            self.pass.clear();
+                            self.cloud.clear();
+                        }
+                    });
                     let s = self.shared.lock().unwrap();
                     let msg = if self.error.is_empty() {
                         &s.message
@@ -444,56 +462,35 @@ impl App {
                 if btn(ui, "Düzenle", 86., 28., self.editing).clicked() {
                     self.editing = !self.editing;
                 }
-                if btn(ui, "Önceki", 78., 28., false)
-                    .on_hover_text("Son kadraja dön")
-                    .clicked()
-                {
-                    s.undo_shot();
-                }
-                if btn(ui, "Sonraki", 78., 28., false).clicked() {
-                    s.next_shot();
-                }
             });
         });
         let w = (ui.available_width() - 40.) / 6.;
         ui.horizontal(|ui| {
             for i in 0..6 {
                 let slot = &s.desk.lib.slots[i];
-                let filled = slot.shot.is_some();
-                let label = if !filled {
-                    format!("+  {}", i + 1)
-                } else {
-                    let n = slot
-                        .name
-                        .chars()
-                        .take(((w - 14.) / 9.) as usize)
-                        .collect::<String>();
-                    if n.trim().is_empty() {
-                        format!("Plan {}", i + 1)
-                    } else {
-                        n
-                    }
-                };
-                let tip = if let Some(shot) = slot.shot {
-                    format!("{}  ·  {:.2}×  ·  Sağ tıkla düzenle", slot.name, shot.zoom)
-                } else {
-                    "Mevcut kadrajı kaydet".into()
-                };
-                let b =
-                    btn(ui, &label, w, 36., s.desk.active == Some(i) && filled).on_hover_text(tip);
+                let Some(shot) = slot.shot else { continue };
+                let name = slot.label(i);
+                let label: String = name.chars().take(((w - 14.) / 9.) as usize).collect();
+                let b = btn(ui, &label, w, 36., s.desk.active == Some(i))
+                    .on_hover_text(format!("{name}  ·  {:.2}×  ·  Sağ tıkla düzenle", shot.zoom));
                 if b.clicked() {
-                    if filled {
-                        s.recall(i);
-                    } else {
-                        s.save_slot(i);
-                    }
+                    s.recall(i);
                 }
                 if b.secondary_clicked() {
                     self.editing = true;
                 }
             }
+            if let Some(i) = (0..6).find(|&i| s.desk.lib.slots[i].shot.is_none()) {
+                if btn(ui, "+ Kaydet", w, 36., false)
+                    .on_hover_text("Şu anki zoom, kadraj ve renkleri kaydet")
+                    .clicked()
+                {
+                    s.save_slot(i);
+                }
+            }
         });
     }
+
     fn manage(&mut self, ctx: &Context) {
         let mut open = self.editing;
         let sh = self.shared.clone();
@@ -554,6 +551,9 @@ impl App {
                         s.manual();
                     }
                 }
+                if s.desk.undo.is_some() && ui.button("Önceki kadraja dön").clicked() {
+                    s.undo_shot();
+                }
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label("Geçiş");
@@ -598,6 +598,10 @@ impl App {
     }
 
     fn viewer(&mut self, ui: &mut Ui, s: &mut State, frame: Option<video::Pic>, size: Vec2) {
+        if s.desk.cam.off || frame.is_none() {
+            self.drag_pos = None;
+            return blank(ui, s, size);
+        }
         if let Some(data) = frame {
             let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
             let z = s.current_zoom;
@@ -728,317 +732,207 @@ impl App {
             } else {
                 self.drag_pos = None;
             }
-        } else {
-            ui.allocate_ui_with_layout(
-                size,
-                Layout::centered_and_justified(Direction::TopDown),
-                |ui| {
-                    ui.spinner();
-                },
-            );
         }
     }
     pub(crate) fn studio(&mut self, ui: &mut Ui) {
         let sh = self.shared.clone();
         let mut s = sh.lock().unwrap();
         let frame = s.frame.clone();
-        let live = frame.is_some();
-        let width = ui.available_width() - 305.;
+        let live = frame.is_some() && !s.desk.cam.off && s.desk.leaving.is_none();
+        let width = ui.available_width() - 311.;
         ui.add_space(2.);
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(width);
                 ui.horizontal(|ui| {
-                    status(
-                        ui,
-                        if s.desk.cam.off {
-                            "Kamera kapalı"
-                        } else if s.lost {
-                            "Yeniden bağlanıyor"
-                        } else if s.desk.privacy {
-                            "Siyah ekran"
-                        } else if s.desk.frozen.is_some() {
-                            "Donuk"
-                        } else if self.demo {
-                            "Deneme"
-                        } else if live {
-                            "Canlı"
-                        } else {
-                            "Bağlanıyor"
-                        },
-                        live && !s.lost && !s.desk.cam.off,
-                    );
+                    let t = tray::state(&s);
+                    status(ui, if self.demo { "Deneme" } else { &t }, t == "Canlı");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let (w, h) = frame.as_ref().map_or((W, H), |p| (p.w, p.h));
-                        caption(ui, &format!("{w} × {h}   /   {} fps", s.fps));
-                        if s.current_zoom > 1. && width > 450. {
-                            caption(ui, "Sürükle · Çift tıkla ortala    ");
+                        if s.current_zoom > 1. && live {
+                            ui.label(text("Sürükleyerek kaydır, çift tıklayarak ortala", 13., SUB));
                         }
                     });
                 });
                 let size = vec2(width, (width * 9. / 16.).round());
                 self.viewer(ui, &mut s, frame, size);
-                action_bar(ui, &mut s);
+                ui.add_enabled_ui(live, |ui| action_bar(ui, &mut s));
                 ui.add_space(4.);
-                card(ui, 10, |ui| {
-                    let w = ui.available_width();
-                    ui.horizontal(|ui| {
-                        ui.label(text("Zoom", 16., TEXT).strong());
-                        ui.label(text(&format!("{:.2}×", s.zoom), 16., GREEN).monospace());
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            for i in (6..10).rev() {
-                                if btn(ui, LABELS[i], 49., 30., s.zoom == PRESETS[i - 6]).clicked()
-                                {
-                                    act(&mut s, i);
-                                }
-                            }
-                        });
-                    });
-                    ui.horizontal(|ui| {
-                        if btn(ui, "−", 36., 30., false).clicked() {
-                            act(&mut s, 5);
-                        }
-                        ui.spacing_mut().slider_width = w - 88.;
-                        if ui
-                            .add(
-                                Slider::new(&mut s.zoom, 1.0..=10.0)
-                                    .step_by(0.05)
-                                    .show_value(false)
-                                    .trailing_fill(true),
-                            )
-                            .changed()
-                        {
-                            s.manual();
-                        }
-                        if btn(ui, "+", 36., 30., false).clicked() {
-                            act(&mut s, 4);
-                        }
-                    });
-                });
+                card(ui, 10, |ui| zoom(ui, &mut s));
                 self.presets(ui, &mut s);
             });
             ui.add_space(2.);
             ui.vertical(|ui| {
                 ui.set_width(286.);
                 ui.horizontal(|ui| {
-                    for (i, t) in ["Kamera", "Renk", "Araçlar"].iter().enumerate() {
-                        if btn(ui, t, 89., 34., self.tab == i).clicked() {
+                    for (i, t) in ["Kamera", "Ayarlar"].iter().enumerate() {
+                        if btn(ui, t, 139., 34., self.tab == i).clicked() {
                             self.tab = i;
                         }
                     }
                 });
-                match self.tab {
-                    1 => card(ui, 16, |ui| looks(ui, &mut s)),
-                    2 => card(ui, 16, |ui| options(ui, &mut s, self.demo)),
-                    _ => {
-                        card(ui, 12, |ui| {
-                            ui.horizontal(|ui| {
-                                heading(ui, "Yön");
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if self.demo {
-                                        caption(ui, "Test modu");
-                                    } else if s.ptz == "ONVIF hazır" {
-                                        status(ui, "ONVIF", true);
-                                    }
-                                });
-                            });
-                            ui.add_enabled_ui(
-                                live && !self.demo && !s.desk.privacy && s.desk.frozen.is_none(),
-                                |ui| {
-                                    for row in [[9, 2, 9], [0, 8, 1], [9, 3, 9]] {
-                                        ui.horizontal(|ui| {
-                                            ui.add_space(8.);
-                                            for i in row {
-                                                if i == 9 {
-                                                    ui.allocate_space(vec2(70., 34.));
-                                                } else if i == 8 {
-                                                    if btn(ui, "Dur", 70., 34., false).clicked() {
-                                                        s.desk.stop = true;
-                                                        s.manual();
-                                                        s.stop_follow();
-                                                        s.mode = 0;
-                                                        s.target = None;
-                                                        s.command = None;
-                                                    }
-                                                } else {
-                                                    let b = btn(ui, LABELS[i], 70., 34., false);
-                                                    let known = self.arrow == Some(i);
-                                                    // egui ends a click after 0.8 s, so a long
-                                                    // press follows the mouse button itself.
-                                                    let down = b.is_pointer_button_down_on()
-                                                        || known
-                                                            && ui.input(|i| i.pointer.primary_down());
-                                                    if (down || b.clicked()) && !known {
-                                                        act(&mut s, i);
-                                                    }
-                                                    if down {
-                                                        self.arrow = Some(i);
-                                                        s.hold = Some((ARROWS[i], Instant::now()));
-                                                        ui.ctx().request_repaint();
-                                                    } else if known {
-                                                        self.arrow = None;
-                                                        s.hold = None;
-                                                    }
-                                                }
-                                            }
-                                        });
-                                    }
-                                },
-                            );
-                            if !self.demo && s.ptz != "ONVIF hazır" {
-                                ui.small(&s.ptz);
-                            }
-                        });
-                        card(ui, 12, |ui| {
-                            heading(ui, "Takip");
-                            ui.add_enabled_ui(!self.demo && live, |ui| {
-                                ui.horizontal(|ui| {
-                                    for (i, t) in ["Kapalı", "Kişi", "Yüz"].iter().enumerate() {
-                                        if btn(ui, t, 78., 34., s.mode == i as u8).clicked() {
-                                            s.manual();
-                                            s.mode = i as u8;
-                                            s.pan = (0.5, 0.5);
-                                            s.desk.ease = true;
-                                            s.target = None;
-                                            s.command = None;
-                                            s.ai_error = false;
-                                        }
-                                    }
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.checkbox(&mut s.motor, "Motorla takip");
-                                    ui.checkbox(&mut s.desk.lib.fast, "Hızlı takip").on_hover_text(
-                                        "Daha sık bakar ve daha erken döner. Motor daha çok çalışır, işlemci yükü artar.",
-                                    );
-                                });
-                            });
-                            if s.stepped() && live {
-                                ui.small("Kamera açısı okunamıyor. Adımlı takip kullanılıyor, yeniden denenecek.");
-                            }
-                            if s.ai_error {
-                                ui.colored_label(ALERT, "Model açılamadı.");
-                            } else if s.mode != 0 {
-                                if !s.motor && s.zoom == 1. {
-                                    ui.small("Takip için yakınlaştır.");
-                                } else {
-                                    status(
-                                        ui,
-                                        if s.target.is_some() {
-                                            "Hedef bulundu"
-                                        } else {
-                                            "Aranıyor"
-                                        },
-                                        s.target.is_some(),
-                                    );
-                                }
-                            }
-                        });
-                        if !self.demo {
-                            card(ui, 12, |ui| spots(ui, &mut s, &mut self.spot, live));
-                            card(ui, 12, |ui| self.camera(ui, &mut s));
-                        }
-                        card(ui, 12, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(text("Zoom hızı", 15., TEXT));
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if btn(ui, "1×", 39., 25., false)
-                                        .on_hover_text("Varsayılan hız")
-                                        .clicked()
-                                    {
-                                        s.speed = 1.;
-                                        self.cfg.speed = 1.;
-                                        self.save_cfg();
-                                    }
-                                    ui.label(
-                                        text(&format!("{:.2}×", s.speed), 15., GREEN).monospace(),
-                                    );
-                                });
-                            });
-                            ui.spacing_mut().slider_width = ui.available_width();
-                            let r = ui.add(
-                                Slider::new(&mut s.speed, 0.25..=3.)
-                                    .step_by(0.05)
-                                    .show_value(false)
-                                    .trailing_fill(true),
-                            );
-                            if r.changed() {
-                                self.cfg.speed = s.speed;
-                            }
-                            if r.drag_stopped() || (r.changed() && !r.dragged()) {
-                                self.save_cfg();
-                            }
-                        });
-                    }
+                if self.tab == 1 {
+                    card(ui, 14, |ui| self.settings(ui, &mut s));
+                } else {
+                    self.controls(ui, &mut s, live);
                 }
-                card(ui, 16, |ui| {
-                    status(ui, "OBS Virtual Camera", s.cast);
-                    ui.add_enabled_ui(live, |ui| {
-                        if fill(
-                            ui,
-                            if s.cast {
-                                "Sanal kamerayı durdur"
-                            } else {
-                                "Sanal kamerayı başlat"
-                            },
-                            !s.cast,
-                        ) {
-                            if !s.cast && !driver::installed() {
-                                self.help = true;
-                            } else {
-                                s.cast = !s.cast;
-                                s.obs_error = false;
-                            }
+                ui.add_enabled_ui(live || s.cast, |ui| {
+                    let t = if s.cast { "Sanal kamerayı durdur" } else { "Sanal kamerayı başlat" };
+                    if fill(ui, t, s.cast) {
+                        if !s.cast && !driver::installed() {
+                            self.help = true;
+                        } else {
+                            s.cast = !s.cast;
+                            s.obs_error = false;
                         }
-                    });
-                    if s.obs_error {
-                        ui.colored_label(ALERT, "OBS çıkışı kullanımda.");
                     }
                 });
-                if fill(ui, "Bağlantıyı kes", false) {
-                    if s.desk.lib.shut && !self.demo {
-                        self.leave = true;
-                        return;
+                if s.obs_error {
+                    ui.colored_label(ALERT, "Sanal kamerayı başka bir program kullanıyor.");
+                }
+                if self.demo {
+                    if fill(ui, "Denemeyi bitir", false) {
+                        self.stop = true;
                     }
-                    s.run = false;
-                    s.cast = false;
-                    s.frame = None;
-                    s.message.clear();
-                    self.previous = None;
-                    self.texture = None;
+                } else if fill(ui, "Bağlantıyı kes ve çık", false) {
+                    self.leave = true;
                 }
             });
         });
     }
+    /// What is needed every day.
+    fn controls(&mut self, ui: &mut Ui, s: &mut State, live: bool) {
+        let free = live && !self.demo && !s.desk.privacy && s.desk.frozen.is_none();
+        card(ui, 12, |ui| {
+            ui.add_enabled_ui(free, |ui| {
+                for row in [[9, 2, 9], [0, 8, 1], [9, 3, 9]] {
+                    ui.horizontal(|ui| {
+                        ui.add_space(18.);
+                        for i in row {
+                            if i == 9 {
+                                ui.allocate_space(vec2(70., 34.));
+                            } else if i == 8 {
+                                if btn(ui, "Dur", 70., 34., false).clicked() {
+                                    s.desk.stop = true;
+                                    s.manual();
+                                    s.stop_follow();
+                                    s.mode = 0;
+                                    s.target = None;
+                                    s.command = None;
+                                }
+                            } else {
+                                let b = btn(ui, LABELS[i], 70., 34., false);
+                                let known = self.arrow == Some(i);
+                                // egui ends a click after 0.8 s, so a long
+                                // press follows the mouse button itself.
+                                let down = b.is_pointer_button_down_on()
+                                    || known
+                                        && ui.input(|i| i.pointer.primary_down());
+                                if (down || b.clicked()) && !known {
+                                    act(s, i);
+                                }
+                                if down {
+                                    self.arrow = Some(i);
+                                    s.hold = Some((ARROWS[i], Instant::now()));
+                                    ui.ctx().request_repaint();
+                                } else if known {
+                                    self.arrow = None;
+                                    s.hold = None;
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+            if !self.demo && s.ptz != "ONVIF hazır" {
+                ui.small(&s.ptz);
+            }
+        });
+        card(ui, 12, |ui| {
+            heading(ui, "Takip");
+            ui.add_enabled_ui(live && !self.demo, |ui| {
+                ui.horizontal(|ui| {
+                    for (i, t) in ["Kapalı", "Kişi", "Yüz"].iter().enumerate() {
+                        if btn(ui, t, 82., 34., s.mode == i as u8).clicked() {
+                            s.manual();
+                            s.mode = i as u8;
+                            s.pan = (0.5, 0.5);
+                            s.desk.ease = true;
+                            s.target = None;
+                            s.command = None;
+                            s.ai_error = false;
+                        }
+                    }
+                });
+            });
+            if s.stepped() && live {
+                ui.small("Kamera açısı okunamıyor. Adımlı takip kullanılıyor, yeniden denenecek.");
+            }
+            if s.ai_error {
+                ui.colored_label(ALERT, "Takip modeli açılamadı.");
+            } else if s.mode != 0 {
+                if !s.motor && s.zoom == 1. {
+                    ui.small("Motorla takip kapalı. Takip için yakınlaştır.");
+                } else {
+                    let found = s.target.is_some();
+                    status(ui, if found { "Hedef bulundu" } else { "Aranıyor" }, found);
+                }
+            }
+        });
+        if !self.demo {
+            card(ui, 12, |ui| {
+                ui.horizontal(|ui| {
+                    heading(ui, "Konumlar");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if btn(ui, if self.arrange { "Bitti" } else { "Düzenle" }, 80., 28., self.arrange).clicked() {
+                            self.arrange = !self.arrange;
+                        }
+                    });
+                });
+                if self.arrange {
+                    arrange(ui, s, &mut self.spot, free);
+                } else {
+                    spots(ui, s, free);
+                }
+            });
+            card(ui, 12, |ui| self.camera(ui, s));
+        }
+    }
     /// Settings inside the camera.
     fn camera(&mut self, ui: &mut Ui, s: &mut State) {
-        heading(ui, "Kamera ayarları");
-        ui.label(text("Görüntüdeki yazılar", 14., SUB));
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut s.desk.lib.clock, "Tarih ve saat");
-            ui.checkbox(&mut s.desk.lib.logo, "Tapo yazısı");
-        });
+        let leaving = s.desk.leaving.clone();
         let cam = &mut s.desk.cam;
         if cam.known {
             if let Some(now) = cam.want_night.or(cam.night) {
-                ui.label(text("Gece modu", 14., SUB));
+                heading(ui, "Gece modu");
                 ui.horizontal(|ui| {
                     for (i, t) in ["Otomatik", "Açık", "Kapalı"].iter().enumerate() {
-                        if btn(ui, t, 78., 32., now == i as u8).clicked() {
+                        if btn(ui, t, 82., 32., now == i as u8).clicked() {
                             cam.want_night = Some(i as u8);
                         }
                     }
                 });
             }
             let off = cam.want_off.unwrap_or(cam.off);
-            if fill(ui, if off { "Kamerayı aç" } else { "Kamerayı kapat" }, off) {
-                cam.want_off = Some(!off);
-            }
+            ui.add_enabled_ui(leaving.is_none(), |ui| {
+                let t = match &leaving {
+                    Some(t) => t,
+                    _ if off => "Kamerayı aç",
+                    _ => "Kamerayı kapat",
+                };
+                if fill(ui, t, off) {
+                    if off {
+                        cam.want_off = Some(false);
+                    } else {
+                        self.power = true;
+                    }
+                }
+            });
         } else if !cam.alive {
             ui.small("Gece modu ve kamerayı kapatma için Tapo uygulamasına girdiğin TP-Link hesabının şifresi gerekir. Şifre ağa gönderilmez, bu bilgisayarda şifreli saklanır.");
             ui.add(
                 TextEdit::singleline(&mut self.draft)
                     .password(!self.reveal)
-                    .hint_text("TP-Link şifresi")
+                    .hint_text(text("TP-Link şifresi", 15., Color32::from_gray(112)))
                     .desired_width(f32::INFINITY)
                     .margin(Margin::symmetric(12, 8)),
             );
@@ -1136,48 +1030,118 @@ impl App {
     }
 }
 
-/// The list of saved camera angles.
-fn spots(ui: &mut Ui, s: &mut State, name: &mut String, live: bool) {
-    ui.horizontal(|ui| {
-        heading(ui, "Konumlar");
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let home = s.home().is_some();
-            ui.add_enabled_ui(live && home && !s.desk.privacy, |ui| {
-                if btn(ui, "Beklemeye dön", 122., 28., false).clicked() {
-                    s.go_home();
+/// Stands in for the picture while there is none.
+fn blank(ui: &mut Ui, s: &mut State, size: Vec2) {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(rect, 10, SURFACE);
+    let off = s.desk.cam.off && s.desk.cam.want_off.is_none() && !s.desk.cam.busy;
+    let area = Rect::from_center_size(rect.center(), vec2(rect.width() * 0.8, 120.));
+    // A child of its own, so the page goes on below the whole area.
+    {
+        let mut ui = ui.new_child(UiBuilder::new().max_rect(area));
+        ui.vertical_centered(|ui| {
+            if off {
+                ui.label(text("Kamera kapalı", 24., TEXT).strong());
+                ui.add_space(6.);
+                if btn(ui, "Kamerayı aç", 160., 42., true).clicked() {
+                    s.desk.cam.want_off = Some(false);
                 }
-            });
-        });
-    });
-    let (mut go, mut gone) = (None, None);
-    let lib = &mut s.desk.lib;
-    for (i, spot) in lib.spots.iter().enumerate() {
-        ui.horizontal(|ui| {
-            let home = lib.home == Some(i);
-            let label: String = spot.name.chars().take(11).collect();
-            if btn(ui, &label, 94., 30., false).on_hover_text(format!("{}  ·  Bu konuma git", spot.name)).clicked() {
-                go = Some(spot.at);
-            }
-            let start = lib.start == Some(i);
-            if btn(ui, "Başla", 54., 30., start)
-                .on_hover_text("Bağlanınca kamera buraya döner")
-                .clicked()
-            {
-                lib.start = (!start).then_some(i);
-            }
-            if btn(ui, "Bekle", 54., 30., home)
-                .on_hover_text("Kamera boşta kalınca burada bekler")
-                .clicked()
-            {
-                lib.home = (!home).then_some(i);
-            }
-            if btn(ui, "×", 28., 30., false).on_hover_text("Konumu sil").clicked() {
-                gone = Some(i);
+            } else {
+                ui.add(Spinner::new().size(30.).color(GREEN));
+                ui.add_space(6.);
+                let opening = s.desk.cam.off || s.desk.cam.woke.is_some();
+                let t = if opening { "Kamera açılıyor…" } else { "Kameraya bağlanılıyor…" };
+                ui.label(text(t, 17., SUB));
             }
         });
     }
-    if !lib.spots.is_empty() {
-        ui.small("Başla: uygulama bağlanınca buraya döner. Bekle: kullanılmayınca burada durur.");
+}
+fn zoom(ui: &mut Ui, s: &mut State) {
+    let w = ui.available_width();
+    let quick = w > 560.;
+    ui.horizontal(|ui| {
+        ui.label(text("Zoom", 16., TEXT).strong());
+        let value = Label::new(text(&format!("{:.2}×", s.zoom), 16., GREEN).monospace());
+        ui.add_sized([62., 30.], value);
+        if btn(ui, "−", 36., 30., false).clicked() {
+            act(s, 5);
+        }
+        ui.spacing_mut().slider_width = w - if quick { 436. } else { 220. };
+        let slider = Slider::new(&mut s.zoom, 1.0..=10.0).step_by(0.05);
+        if ui.add(slider.show_value(false).trailing_fill(true)).changed() {
+            s.manual();
+        }
+        if btn(ui, "+", 36., 30., false).clicked() {
+            act(s, 4);
+        }
+        for i in (6..10).filter(|_| quick) {
+            if btn(ui, LABELS[i], 44., 30., s.zoom == PRESETS[i - 6]).clicked() {
+                act(s, i);
+            }
+        }
+    });
+}
+/// The saved camera angles as buttons.
+fn spots(ui: &mut Ui, s: &mut State, free: bool) {
+    let mut go = None;
+    let w = (ui.available_width() - 8.) / 2.;
+    let lib = &s.desk.lib;
+    ui.add_enabled_ui(free, |ui| {
+        for (row, pair) in lib.spots.chunks(2).enumerate() {
+            ui.horizontal(|ui| {
+                for (k, spot) in pair.iter().enumerate() {
+                    let i = Some(row * 2 + k);
+                    let mut tip = format!("{} konumuna dön", spot.name);
+                    if lib.start == i {
+                        tip += "  ·  Başlangıç";
+                    }
+                    if lib.home == i {
+                        tip += "  ·  Bekleme";
+                    }
+                    let label: String = spot.name.chars().take(14).collect();
+                    if btn(ui, &label, w, 34., false).on_hover_text(tip).clicked() {
+                        go = Some(spot.at);
+                    }
+                }
+            });
+        }
+    });
+    if lib.spots.is_empty() {
+        ui.small("Kamerayı çevir, Düzenle'ye bas ve bulunduğu yeri kaydet.");
+    }
+    if let Some(at) = go {
+        s.visit(at);
+    }
+}
+/// Names, roles and new positions.
+fn arrange(ui: &mut Ui, s: &mut State, name: &mut String, free: bool) {
+    let mut gone = None;
+    let w = (ui.available_width() - 8.) / 2.;
+    let lib = &mut s.desk.lib;
+    for (i, spot) in lib.spots.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.add(
+                TextEdit::singleline(&mut spot.name)
+                    .char_limit(18)
+                    .desired_width(w * 2. - 72.)
+                    .margin(Margin::symmetric(8, 6)),
+            );
+            if btn(ui, "Sil", 48., 30., false).clicked() {
+                gone = Some(i);
+            }
+        });
+        ui.horizontal(|ui| {
+            for (t, tip, mark) in [
+                ("Başlangıç", "Açılışta kamera buraya döner", &mut lib.start),
+                ("Bekleme", "Kamera kapanmadan önce buraya döner", &mut lib.home),
+            ] {
+                let on = *mark == Some(i);
+                if btn(ui, t, w, 28., on).on_hover_text(tip).clicked() {
+                    *mark = (!on).then_some(i);
+                }
+            }
+        });
+        ui.add_space(4.);
     }
     if let Some(i) = gone {
         lib.spots.remove(i);
@@ -1185,40 +1149,21 @@ fn spots(ui: &mut Ui, s: &mut State, name: &mut String, live: bool) {
             *mark = mark.filter(|&h| h != i).map(|h| h - (h > i) as usize);
         }
     }
-    ui.add_enabled_ui(live && s.precise, |ui| {
+    ui.label(text("Kameranın şu an baktığı yer", 14., SUB));
+    ui.add_enabled_ui(free && s.precise, |ui| {
         ui.horizontal(|ui| {
             ui.add(
                 TextEdit::singleline(name)
                     .char_limit(18)
-                    .hint_text("Konum adı")
-                    .desired_width(138.)
+                    .hint_text(text("Konum adı", 15., Color32::from_gray(112)))
+                    .desired_width(w * 2. - 104.)
                     .margin(Margin::symmetric(8, 6)),
             );
-            if btn(ui, "Burayı ekle", 96., 30., false).clicked() {
+            if btn(ui, "Kaydet", 80., 30., true).clicked() {
                 s.desk.add = Some(std::mem::take(name));
             }
         });
     });
-    if s.home().is_some() {
-        ui.label(text("Kullanılmayınca dönme süresi", 14., SUB));
-        ui.horizontal(|ui| {
-            for (v, t) in [(0, "Kapalı"), (60, "1 dk"), (300, "5 dk"), (900, "15 dk")] {
-                if btn(ui, t, 58., 28., s.desk.lib.idle == v).clicked() {
-                    s.desk.lib.idle = v;
-                    s.desk.used = Some(Instant::now());
-                }
-            }
-        });
-        // Switching the camera off includes this turn.
-        if !s.desk.lib.shut {
-            ui.checkbox(&mut s.desk.lib.home_exit, "Bağlantı kapanınca da dön");
-        }
-    }
-    if let Some(at) = go {
-        if !s.desk.privacy && s.desk.frozen.is_none() {
-            s.visit(at);
-        }
-    }
 }
 fn action_bar(ui: &mut Ui, s: &mut State) {
     let w = (ui.available_width() - 24.) / 4.;
@@ -1321,11 +1266,7 @@ fn overlay(ui: &Ui, r: Rect, s: &State) {
         p.text(
             bar.center(),
             Align2::CENTER_CENTER,
-            if s.desk.cam.off {
-                "Kamera kapalı. Kamera ayarlarından açabilirsin."
-            } else {
-                "Bağlantı koptu. Yeniden bağlanılıyor…"
-            },
+            "Bağlantı koptu. Yeniden bağlanılıyor…",
             FontId::proportional(14.),
             ALERT,
         );
@@ -1419,85 +1360,131 @@ fn looks(ui: &mut Ui, s: &mut State) {
         s.manual();
     }
 }
-fn options(ui: &mut Ui, s: &mut State, demo: bool) {
-    let known = s.desk.cam.known;
-    let lib = &mut s.desk.lib;
-    heading(ui, "Açılış ve kapanış");
-    ui.checkbox(&mut lib.open, "Açılışta kamerayı aç ve dön")
-        .on_hover_text("Bağlanınca kamera açılır ve Başla seçili konuma döner.");
-    if lib.open && lib.start.is_none() {
-        ui.small("Kamera bölümünde bir konum için Başla seç. Yoksa kamera açılır ama dönmez.");
-    }
-    ui.checkbox(&mut lib.shut, "Çıkışta dön ve kamerayı kapat")
-        .on_hover_text("Bağlantı kesilirken veya pencere kapanırken kamera Bekle seçili konuma döner ve kapanır.");
-    if lib.shut && lib.home.is_none() {
-        ui.small("Kamera bölümünde bir konum için Bekle seç. Yoksa kamera olduğu yerde kapanır.");
-    }
-    if !known && !demo && (lib.open || lib.shut) {
-        ui.small("Kamerayı açıp kapatmak için Kamera bölümünde TP-Link şifresi gerekir.");
-    }
-    ui.separator();
-    heading(ui, "Önizleme");
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut lib.grid, "Izgara");
-        ui.checkbox(&mut lib.cross, "Merkez");
-        ui.checkbox(&mut lib.safe, "Sınır");
-    });
-    ui.checkbox(&mut lib.wheel, "Tekerlekle zoom");
-    ui.checkbox(&mut s.desk.preview_off, "Önizlemeyi kapat")
-        .on_hover_text("Sanal çıkış ve kayıt devam eder.");
-    ui.separator();
-    heading(ui, "Fotoğraf zamanlayıcı");
-    ui.horizontal(|ui| {
-        for n in [0, 3, 5, 10] {
-            if btn(
-                ui,
-                if n == 0 {
-                    "Anlık"
-                } else if n == 3 {
-                    "3 sn"
-                } else if n == 5 {
-                    "5 sn"
-                } else {
-                    "10 sn"
-                },
-                56.,
-                31.,
-                lib.delay == n,
-            )
-            .clicked()
-            {
-                lib.delay = n;
-            }
-        }
-    });
-    if fill(ui, "Medya klasörünü aç", false) {
-        let path = media::folder();
-        if std::fs::create_dir_all(&path).is_ok() {
-            let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
-        }
-    }
-    ui.separator();
-    ui.collapsing("Motor ve takip", |ui| {
-        ui.label("Hareket süresi");
-        ui.add(
-            Slider::new(&mut lib.step, 60..=600)
-                .step_by(10.)
-                .suffix(" ms"),
-        );
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut lib.flip_x, "Ters X");
-            ui.checkbox(&mut lib.flip_y, "Ters Y");
+fn section(ui: &mut Ui, title: &str, open: bool, f: impl FnOnce(&mut Ui)) {
+    CollapsingHeader::new(text(title, 16., TEXT).strong())
+        .default_open(open)
+        .show_unindented(ui, |ui| {
+            f(ui);
+            ui.add_space(6.);
         });
-        ui.label("Merkez toleransı");
-        ui.add(
-            Slider::new(&mut lib.threshold, 0.06..=0.35)
-                .custom_formatter(|v, _| format!("%{:.0}", v * 100.)),
-        );
-        ui.label("Algılama aralığı");
-        ui.add(Slider::new(&mut lib.cadence, 90..=500).suffix(" ms"))
-            .on_hover_text("Daha uzun aralık CPU yükünü azaltır.");
+}
+impl App {
+    /// Everything that is set once and then left alone.
+    fn settings(&mut self, ui: &mut Ui, s: &mut State) {
+        let demo = self.demo;
+        section(ui, "Açılış ve kapanış", true, |ui| {
+            let known = s.desk.cam.known;
+            let lib = &mut s.desk.lib;
+            ui.checkbox(&mut lib.open, "Açılışta kamerayı aç ve dön")
+                .on_hover_text("Bağlanınca kamera açılır ve başlangıç konumuna döner.");
+            if lib.open && lib.start.is_none() {
+                ui.small("Başlangıç konumu seçilmedi. Kamera > Konumlar > Düzenle.");
+            }
+            ui.checkbox(&mut lib.shut, "Çıkışta dön ve kamerayı kapat")
+                .on_hover_text("Çıkarken kamera bekleme konumuna döner ve kapanır.");
+            if lib.home.is_none() {
+                ui.small("Bekleme konumu seçilmedi. Kamera > Konumlar > Düzenle.");
+            } else {
+                // Switching the camera off includes this turn.
+                if !lib.shut {
+                    ui.checkbox(&mut lib.home_exit, "Çıkışta bekleme konumuna dön");
+                }
+                ui.label(text("Kullanılmayınca bekleme konumuna dön", 14., SUB));
+                ui.horizontal(|ui| {
+                    for (v, t) in [(0, "Kapalı"), (60, "1 dk"), (300, "5 dk"), (900, "15 dk")] {
+                        if btn(ui, t, 58., 28., lib.idle == v).clicked() {
+                            lib.idle = v;
+                            s.desk.used = Some(Instant::now());
+                        }
+                    }
+                });
+            }
+            if !known && !demo {
+                ui.small("Kamerayı açıp kapatmak için TP-Link şifresi gerekir. Kamera sekmesinin altında girebilirsin.");
+            }
+        });
+        section(ui, "Takip", false, |ui| {
+            ui.checkbox(&mut s.motor, "Motorla takip")
+                .on_hover_text("Kapalıyken kamera dönmez, yalnızca yakınlaştırılmış görüntü kayar.");
+            ui.checkbox(&mut s.desk.lib.fast, "Hızlı takip")
+                .on_hover_text("Daha sık bakar ve daha erken döner. İşlemci yükü artar.");
+        });
+        section(ui, "Görüntü ve renk", false, |ui| {
+            looks(ui, s);
+            ui.checkbox(&mut s.desk.lib.clock, "Tarih ve saat yazısı");
+            ui.checkbox(&mut s.desk.lib.logo, "Tapo yazısı");
+        });
+        section(ui, "Önizleme ve zoom", false, |ui| {
+            let lib = &mut s.desk.lib;
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut lib.grid, "Izgara");
+                ui.checkbox(&mut lib.cross, "Merkez");
+                ui.checkbox(&mut lib.safe, "Sınır");
+            });
+            ui.checkbox(&mut lib.wheel, "Tekerlekle zoom");
+            ui.checkbox(&mut s.desk.preview_off, "Önizlemeyi kapat")
+                .on_hover_text("Sanal kamera ve kayıt devam eder.");
+            ui.label(text("Zoom hızı", 14., SUB));
+            ui.spacing_mut().slider_width = 170.;
+            ui.add(Slider::new(&mut s.speed, 0.25..=3.).step_by(0.05).suffix("×"));
+        });
+        section(ui, "Fotoğraf ve video", false, |ui| {
+            ui.label(text("Fotoğraf zamanlayıcı", 14., SUB));
+            ui.horizontal(|ui| {
+                for (n, t) in [(0, "Anlık"), (3, "3 sn"), (5, "5 sn"), (10, "10 sn")] {
+                    if btn(ui, t, 58., 30., s.desk.lib.delay == n).clicked() {
+                        s.desk.lib.delay = n;
+                    }
+                }
+            });
+            if fill(ui, "Medya klasörünü aç", false) {
+                let path = media::folder();
+                if std::fs::create_dir_all(&path).is_ok() {
+                    let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
+                }
+            }
+        });
+        section(ui, "Pencere ve kısayollar", false, |ui| {
+            if ui.checkbox(&mut self.pinned, "Hep üstte tut").changed() {
+                let level = if self.pinned { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal };
+                ui.ctx().send_viewport_cmd(ViewportCommand::WindowLevel(level));
+            }
+            if fill(ui, "Klavye kısayolları", false) {
+                self.show_keys = true;
+            }
+        });
+        section(ui, "Gelişmiş", false, |ui| advanced(ui, s, demo));
+        if !demo {
+            section(ui, "Hesap", false, |ui| {
+                ui.label(text(&format!("Kamera adresi: {}", self.cfg.ip), 14., SUB));
+                if fill(ui, "Hesabı veya adresi değiştir", false) {
+                    self.stop = true;
+                }
+            });
+        }
+    }
+}
+/// Rarely needed values for the motor and tracking.
+fn advanced(ui: &mut Ui, s: &mut State, demo: bool) {
+    let lib = &mut s.desk.lib;
+    ui.label("Hareket süresi");
+    ui.add(
+        Slider::new(&mut lib.step, 60..=600)
+            .step_by(10.)
+            .suffix(" ms"),
+    );
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut lib.flip_x, "Ters X");
+        ui.checkbox(&mut lib.flip_y, "Ters Y");
     });
+    ui.label("Merkez toleransı");
+    ui.add(
+        Slider::new(&mut lib.threshold, 0.06..=0.35)
+            .custom_formatter(|v, _| format!("%{:.0}", v * 100.)),
+    );
+    ui.label("Algılama aralığı");
+    ui.add(Slider::new(&mut lib.cadence, 90..=500).suffix(" ms"))
+        .on_hover_text("Daha uzun aralık CPU yükünü azaltır.");
     ui.collapsing("Kamera konumları", |ui| {
         if demo {
             ui.small("Gerçek kamera bağlantısı gerekir.");
@@ -1531,32 +1518,45 @@ impl eframe::App for App {
         }
     }
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        ctx.request_repaint_after(ms(350));
-        let (run, leaving, shut) = {
+        if !tray::hidden() {
+            ctx.request_repaint_after(ms(350));
+        }
+        if std::mem::take(&mut self.stop) {
+            let mut s = self.shared.lock().unwrap();
+            s.run = false;
+            s.cast = false;
+            s.frame = None;
+            s.message.clear();
+        }
+        let (run, leaving) = {
             let s = self.shared.lock().unwrap();
-            let shut = s.run && s.desk.lib.shut && !self.demo;
-            (s.run, s.desk.leaving.clone().filter(|_| s.run), shut)
+            (s.run, s.desk.leaving.clone().filter(|_| s.run && s.desk.ending))
         };
-        // Closing the window also switches the camera off. A second click closes at once.
-        if ctx.input(|i| i.viewport().close_requested()) && shut && !self.quit {
+        if std::mem::take(&mut self.power) {
+            leave::start(self.shared.clone(), ctx.clone(), false);
+        }
+        // The app goes on next to the clock. Only "Bağlantıyı kes ve çık" ends it.
+        let close = ctx.input(|i| i.viewport().close_requested()) && run && !self.demo;
+        if close {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.quit = true;
-            self.leave = true;
         }
         if std::mem::take(&mut self.leave) {
-            leave::start(self.shared.clone(), ctx.clone());
+            leave::start(self.shared.clone(), ctx.clone(), true);
+            self.hide();
+        } else if close {
+            if !self.hide() {
+                leave::start(self.shared.clone(), ctx.clone(), true);
+            } else if !self.cfg.told {
+                self.cfg.told = true;
+                self.save_cfg();
+                tray::tell("Kadraj burada açık kalır. Menü için simgeye sağ tıkla.");
+            }
         }
         if !run || leaving.is_some() {
             self.editing = false;
             self.large = false;
             self.previous = None;
             self.texture = None;
-        }
-        if !run && std::mem::take(&mut self.quit) {
-            // If the camera is still on, the window stays and says so.
-            if !self.shared.lock().unwrap().desk.failed {
-                ctx.send_viewport_cmd(ViewportCommand::Close);
-            }
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.large = false;
@@ -1612,6 +1612,9 @@ impl eframe::App for App {
             self.save_cfg();
             self.dirty = None;
         }
+        if tray::hidden() {
+            return;
+        }
         CentralPanel::default()
             .frame(
                 Frame::new()
@@ -1656,29 +1659,14 @@ impl eframe::App for App {
                     )));
                     ui.label(text("Kadraj", 24., TEXT).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if btn(ui, "Kısayollar", 100., 34., self.show_keys).clicked() {
-                            self.show_keys = !self.show_keys;
-                        }
-                        if run {
-                            if btn(ui, "Büyüt", 78., 34., false).clicked() {
-                                self.large = true;
-                                self.help = false;
-                                self.show_keys = false;
-                                self.editing = false;
-                            }
-                            if btn(ui, "Üstte tut", 91., 34., self.pinned).clicked() {
-                                self.pinned = !self.pinned;
-                                ctx.send_viewport_cmd(ViewportCommand::WindowLevel(
-                                    if self.pinned {
-                                        WindowLevel::AlwaysOnTop
-                                    } else {
-                                        WindowLevel::Normal
-                                    },
-                                ));
-                            }
-                        }
-                        if btn(ui, "Kurulum", 92., 34., self.help).clicked() {
+                        if btn(ui, "Yardım", 86., 34., self.help).clicked() {
                             self.help = !self.help;
+                        }
+                        if run && leaving.is_none() && btn(ui, "Büyüt", 78., 34., false).clicked() {
+                            self.large = true;
+                            self.help = false;
+                            self.show_keys = false;
+                            self.editing = false;
                         }
                     });
                 });
@@ -1691,7 +1679,7 @@ impl eframe::App for App {
                             ui.add(Spinner::new().size(34.).color(GREEN));
                             ui.add_space(8.);
                             ui.label(text(step, 22., TEXT).strong());
-                            ui.label(text("Bitince bağlantı kendiliğinden kesilir.", 14., SUB));
+                            ui.label(text("Bitince Kadraj kendiliğinden kapanır.", 14., SUB));
                             ui.add_space(8.);
                             if btn(ui, "Hemen kes", 130., 34., false)
                                 .on_hover_text("Kamera açık kalabilir")
@@ -1710,7 +1698,7 @@ impl eframe::App for App {
                     }
                 });
             });
-        Window::new("Kurulum").open(&mut self.help).default_width(388.).collapsible(false).show(ctx,|ui|{
+        Window::new("Yardım").open(&mut self.help).default_width(388.).collapsible(false).show(ctx,|ui|{
  heading(ui,"1   Yerel ağ");ui.label("C211’i Tapo ile 2,4 GHz Wi-Fi ağına ekle. Bilgisayarını aynı ağa bağla.");
  heading(ui,"2   Kamera hesabı");ui.label("Tapo > Kamera ayarları > Gelişmiş ayarlar > Kamera hesabı bölümünde kullanıcı ve parola oluştur. Me > Third-Party Services > Third-Party Compatibility ayarını aç.");
  heading(ui,"3   Bağlantı");ui.label("Cihaz bilgilerindeki IP adresini ve kamera hesabını gir. Hesap ilk görüntüden sonra şifreli olarak kaydedilir ve sonraki açılışta kendiliğinden bağlanılır.");
@@ -1780,22 +1768,17 @@ fn settings_upgrade() {
     assert_eq!(reload.binds[7].label(), "Shift + F7");
     assert_eq!(reload.binds[8].label(), "K");
 }
-/// Closes a real window and checks that it stays until the camera is off. Neither the settings
-/// nor the account are written: both are equal to what the app would save.
+/// Shows every page of the real window and leaves. Neither the settings nor the account are
+/// written: both are equal to what the app would save.
 #[test]
 #[ignore = "Opens a window for some seconds"]
-fn window_waits_for_the_camera() {
+fn window_pages() {
     use winit::platform::windows::EventLoopBuilderExtWindows;
     struct Probe {
         app: App,
         begin: Instant,
-        step: u8,
-        log: Arc<Mutex<Vec<&'static str>>>,
-    }
-    impl Drop for Probe {
-        fn drop(&mut self) {
-            self.log.lock().unwrap().push("closed");
-        }
+        step: u64,
+        done: Arc<Mutex<bool>>,
     }
     impl eframe::App for Probe {
         fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
@@ -1803,36 +1786,48 @@ fn window_waits_for_the_camera() {
                 if let (Event::Screenshot { image, .. }, Some(dir)) = (e, std::env::var_os("KADRAJ_EKRAN")) {
                     let mut v = format!("P6 {} {} 255\n", image.size[0], image.size[1]).into_bytes();
                     v.extend(image.pixels.iter().flat_map(|p| [p.r(), p.g(), p.b()]));
-                    let name = format!("ekran{}.ppm", self.step);
+                    let name = format!("ekran{}.ppm", self.step / 2);
                     std::fs::write(std::path::Path::new(&dir).join(name), v).unwrap();
                 }
             }
-            let t = self.begin.elapsed();
-            let shot = |ctx: &Context| ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
-            match self.step {
-                0 if t > ms(500) => shot(ctx),
-                1 if t > ms(1000) => ctx.send_viewport_cmd(ViewportCommand::Close),
-                2 if t > ms(1600) => shot(ctx),
-                3 if t > ms(2200) => {
-                    let mut s = self.app.shared.lock().unwrap();
-                    assert!(s.run && s.desk.leaving.is_some());
-                    assert_eq!(s.desk.cam.want_off.take(), Some(true));
-                    self.log.lock().unwrap().push("off");
-                    s.desk.cam.off = true;
+            if self.begin.elapsed() > ms(400 + self.step * 350) {
+                // Even steps take a picture of the page that the step before has opened.
+                if self.step % 2 == 0 {
+                    ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
                 }
-                _ => {
-                    self.app.update(ctx, frame);
-                    ctx.request_repaint_after(ms(30));
-                    return;
+                match self.step {
+                    1 => self.app.arrange = true,
+                    3 => self.app.tab = 1,
+                    5 => {
+                        self.app.tab = 0;
+                        self.app.arrange = false;
+                        self.app.shared.lock().unwrap().desk.cam.off = true;
+                    }
+                    7 => {
+                        self.app.shared.lock().unwrap().desk.cam.off = false;
+                        self.app.leave = true;
+                    }
+                    9 => {
+                        let mut s = self.app.shared.lock().unwrap();
+                        assert!(s.run && s.desk.ending);
+                        assert_eq!(s.desk.cam.want_off.take(), Some(true));
+                        s.desk.cam.off = true;
+                    }
+                    11 => {
+                        assert!(!self.app.shared.lock().unwrap().run);
+                        *self.done.lock().unwrap() = true;
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                    _ => {}
                 }
+                self.step += 1;
             }
-            self.step += 1;
             self.app.update(ctx, frame);
             ctx.request_repaint_after(ms(30));
         }
     }
-    let log = Arc::new(Mutex::new(Vec::new()));
-    let out = log.clone();
+    let done = Arc::new(Mutex::new(false));
+    let out = done.clone();
     eframe::run_native(
         "Kadraj test",
         eframe::NativeOptions {
@@ -1844,19 +1839,30 @@ fn window_waits_for_the_camera() {
         },
         Box::new(move |cc| {
             let mut app = App::new(&cc.egui_ctx);
-            (app.cfg.lib.open, app.cfg.lib.shut) = (true, true);
-            app.tab = 2;
+            app.gpu = preview::Preview::new(cc.gl.as_ref().unwrap()).ok().map(|p| Arc::new(Mutex::new(p)));
+            // A saved account equal to the empty one, so that nothing is written.
+            app.saved = Some(account::Account { user: "".into(), pass: "".into(), cloud: "".into() });
+            let lib = &mut app.cfg.lib;
+            (lib.open, lib.shut) = (true, true);
+            lib.spots = ["Duvar", "Başlangıç", "Kapı"].map(|n| studio::Spot { name: n.into(), at: (0., 0.) }).into();
+            (lib.home, lib.start) = (Some(0), Some(1));
             let mut s = State {
                 run: true,
                 speed: app.cfg.speed,
+                precise: true,
+                ptz: "ONVIF hazır".into(),
+                frame: Some(video::Pic::blank()),
                 ..Default::default()
             };
+            s.save_slot(0);
+            app.cfg.lib.slots = s.desk.lib.slots.clone();
             s.desk.lib = app.cfg.lib.clone();
-            (s.desk.cam.alive, s.desk.cam.known) = (true, true);
+            s.desk.toast = None;
+            (s.desk.cam.alive, s.desk.cam.known, s.desk.cam.night) = (true, true, Some(0));
             app.shared = Arc::new(Mutex::new(s));
-            Ok(Box::new(Probe { app, begin: Instant::now(), step: 0, log: out }))
+            Ok(Box::new(Probe { app, begin: Instant::now(), step: 0, done: out }))
         }),
     )
     .unwrap();
-    assert_eq!(*log.lock().unwrap(), ["off", "closed"]);
+    assert!(*done.lock().unwrap());
 }

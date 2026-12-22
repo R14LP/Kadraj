@@ -523,18 +523,6 @@ fn serve(mut c: Client, sh: &Shared) {
         }
     }
 }
-/// Switches the camera on from the connection page.
-pub fn wake(ip: Ipv4Addr, pass: String, sh: Shared, ctx: egui::Context) {
-    sh.lock().unwrap().message = "Kamera açılıyor…".into();
-    thread::spawn(move || {
-        let res = Client::new(port(ip), &pass).set_off(false);
-        sh.lock().unwrap().message = match res {
-            Ok(()) => "Kamera açıldı. Şimdi bağlanabilirsin.".into(),
-            Err(e) => e.to_string(),
-        };
-        ctx.request_repaint();
-    });
-}
 #[test]
 fn shadow_vectors() {
     for (key, prefix, want) in [

@@ -6,45 +6,56 @@ Windows x64 için yerel RTSP görüntüleyici ve sanal kamera. Kadraj.exe’yi k
 
 1. OBS kapalıyken **Kamerasız dene** seçeneğine bas. Renkli hareketli deseni görmelisin.
 2. **Sanal kamerayı başlat** düğmesine bas. Discord’da Kullanıcı Ayarları > Ses ve Görüntü > Kamera bölümünde **OBS Virtual Camera** seç. Escom’da kamera seçicisini kullan. Tarayıcı kamera izni isteyebilir. Bazı hizmetler sanal kamera kullanımını kısıtlayabilir.
-3. Önizleme ve çıkış aynı kadrajı gösterir. Mikrofonu görüşme uygulamasından ayrıca seç. **Bağlantıyı kes** test görüntüsünü ve sanal çıkışı durdurur.
+3. Önizleme ve çıkış aynı kadrajı gösterir. Mikrofonu görüşme uygulamasından ayrıca seç. **Denemeyi bitir** test görüntüsünü ve sanal çıkışı durdurur.
 
 ## Kamera gelince
 
 1. Telefonundaki Tapo uygulamasında C211’i 2,4 GHz Wi-Fi ağına ekle. İlk kurulum için internet gerekebilir. PC aynı yerel ağda olmalı. Mümkünse PC'yi modeme Ethernet ile bağla.
 2. Kamera ayarları > Gelişmiş ayarlar > Kamera hesabı bölümünde ayrı bir yerel hesap oluştur. Bu alana TP-Link bulut hesabının parolasını yazma. Cihaz bilgilerinden kameranın IPv4 adresini bul. Uygulamada **Me > Third-Party Services > Third-Party Compatibility** ayarını aç. Eski sürümlerde bu ayar Tapo Lab altındadır.
-3. Kadraj’a yalnızca IP, yerel kullanıcı adı ve parolayı gir. **Ana akış** /stream1, **Düşük bant** /stream2 kullanır. RTSP adresi örneği `rtsp://192.168.1.120:554/stream1`. Kimlik bilgilerini adrese ekleme.
-4. **Bağlan** düğmesine bas. İlk görüntü gelince hesap şifreli olarak kaydedilir ve Kadraj sonraki açılışlarda kendiliğinden bağlanır. Görüntü geldikten sonra yön düğmelerini birer kez dene. Kısa basış küçük bir adım atar, basılı tutarsan bırakana kadar döner. Adımın boyunu **Araçlar > Motor ve takip > Hareket süresi** ile değiştir. Cihaz yazılımına göre ONVIF hareket desteği değişebilir. Kamera yanıt vermeden bağlantıyı kapatırsa Kadraj komutu kendisi yeniden gönderir. Komut kabul edilmezse kameranın yanıtı ekranda yazar. Motor yanıtları Kadraj.exe yanındaki `motor-kayit.txt` dosyasına kaydedilir, dosyada kullanıcı adı ve parola yoktur. Motor tepki vermiyorsa TCP 2020 erişimini ve kamera hesabını kontrol et. Kadraj ONVIF girişinde kameranın kendi saatini kullanır, bu yüzden kamera saatinin kayması sorun olmamalıdır. Video için TCP 554 gerekir. Modemde port yönlendirmesi açma.
+3. Kadraj’a yalnızca IP, yerel kullanıcı adı ve parolayı gir. **Yüksek** kalite /stream1, **Düşük** kalite /stream2 kullanır. RTSP adresi örneği `rtsp://192.168.1.120:554/stream1`. Kimlik bilgilerini adrese ekleme.
+4. **Bağlan** düğmesine bas. İlk görüntü gelince hesap şifreli olarak kaydedilir ve Kadraj sonraki açılışlarda kendiliğinden bağlanır. Görüntü geldikten sonra yön düğmelerini birer kez dene. Kısa basış küçük bir adım atar, basılı tutarsan bırakana kadar döner. Adımın boyunu **Ayarlar > Gelişmiş > Hareket süresi** ile değiştir. Cihaz yazılımına göre ONVIF hareket desteği değişebilir. Kamera yanıt vermeden bağlantıyı kapatırsa Kadraj komutu kendisi yeniden gönderir. Komut kabul edilmezse kameranın yanıtı ekranda yazar. Motor yanıtları Kadraj.exe yanındaki `motor-kayit.txt` dosyasına kaydedilir, dosyada kullanıcı adı ve parola yoktur. Motor tepki vermiyorsa TCP 2020 erişimini ve kamera hesabını kontrol et. Kadraj ONVIF girişinde kameranın kendi saatini kullanır, bu yüzden kamera saatinin kayması sorun olmamalıdır. Video için TCP 554 gerekir. Modemde port yönlendirmesi açma.
 5. **Kişi** veya **Yüz** seç. Birden çok hedef varsa önce merkeze ve güven puanına, sonra bir önceki konuma öncelik verilir. Kimlik tanıma yapılmaz. Kamera kendi kendine de takip ediyorsa Tapo'daki takibi kapat. Motorla takibi kapattığında dijital takip için 1× üzerinde yakınlaştır. Yön tuşu otomatik takibi kapatır. Tek bir başarısız komut takibi kapatmaz. Kameranın açısı okunamazsa Kadraj adımlı takibe geçer, bunu Takip bölümünde yazar ve 15 saniyede bir yeniden dener. Motorla takipte Kadraj kameranın açısını okur, senin odadaki yönünü ve hızını hesaplar. Kameraya hız yerine gideceği açı gönderilir. Kalkış ve duruşu kameranın kendisi yapar, motor sabit hızla döner ve seni geçmez. Yön tuşları da böyle çalışır. **Hızlı takip** daha sık bakar ve daha erken döner, motorun en yüksek hızını artırmaz. Sen ortadayken kamera durur, küçük hareketlerde dönmez. Görüntüden çıkarsan gittiğin yöne doğru yaklaşık 80, sonra 160 derece arar. Bulamazsa 8 saniye sonra seni son gördüğü yere döner ve bekler. Ortadayken kaybolursan 2,5 saniye bekler, sonra bir kez iki yana bakar. Ekran ve afişlerdeki küçük insan resimleri yeni hedef sayılmaz. Hızlı koşan birini motor yakalayamayabilir. Dur, sonraki adımları iptal eder. Başlamış hareket kısa adım sonunda durur.
 6. Sanal çıkışı başlat ve görüşme uygulamasından seç. OBS’de aynı anda sanal kamera yayını başlatma. Kadraj açık kalmalı.
 
 Yakınlaştırılmış takipte Kadraj art arda gelen karelerin ne kadar kaydığını ölçer ve kadrajı aynı karede kaydırır. Böylece kamera dönerken görüntü titremez. Karanlıkta veya düz bir duvarda karşılaştıracak ayrıntı olmadığı için kameranın bildirdiği açı kullanılır ve sonuç daha kaba olur.
 
+## Pencere
+
+Sağda iki sekme var. **Kamera** sekmesinde yön, takip, konumlar, gece modu ve kamerayı kapatma bulunur. Geri kalan her şey **Ayarlar** sekmesindeki başlıkların altındadır. Hesabı veya IP adresini değiştirmek için **Ayarlar > Hesap** bölümünü kullan.
+
+## Saatin yanındaki simge
+
+Pencereyi çarpıdan kapatınca Kadraj saatin yanında çalışmaya devam eder. Kamera bağlantısı, takip, kayıt ve sanal kamera sürer. Simgeye tıklayınca pencere geri gelir. Sağ tıklayınca konumlar, presetler, gece modu, kamerayı kapatma ve **Bağlantıyı kes ve çık** görünür. Windows yeni simgeleri önce **^** okunun altında saklar, oradan görev çubuğuna sürükleyebilirsin. Kadraj açıkken yeniden başlatırsan ikinci bir kopya açılmaz, açık olan pencere öne gelir.
+
 ## Konumlar
 
-**Kamera > Konumlar** listesinde kamerayı istediğin yöne çevir, ad yaz ve **Burayı ekle** düğmesine bas. Konumun adına basınca kamera oraya döner. **Başla** düğmesi o konumu başlangıç yapar: **Açılışta kamerayı aç ve dön** açıksa Kadraj bağlanınca kamera oraya kendiliğinden döner. Bağlanırken bir yön tuşuna basarsan veya takibi açarsan dönmez. Yayın kopup kendiliğinden geri gelirse de dönmez. **Bekle** düğmesi o konumu bekleme konumu yapar. Kamera 1, 5 veya 15 dakika kullanılmayınca oraya kendiliğinden döner. Takip açıkken süre, kişi görünmediği sürece sayılır. **Beklemeye dön** düğmesi veya Kısayollar ekranında atadığın tuş hemen döndürür. **Çıkışta dön ve kamerayı kapat** kapalıyken istersen bağlantı kesilince de döner.
+Kamerayı istediğin yöne çevir, **Konumlar > Düzenle** ile ad yaz ve **Kaydet** düğmesine bas. Konumun adına basınca kamera oraya döner. Düzenle bölümünde her konum için iki görev seçebilirsin:
+
+- **Başlangıç:** Kadraj bağlanınca kamera buraya döner. Bağlanırken bir yön tuşuna basarsan veya takibi açarsan dönmez. Yayın kopup kendiliğinden geri gelirse de dönmez.
+- **Bekleme:** Kamera kapatılmadan önce buraya döner. İstersen 1, 5 veya 15 dakika kullanılmayınca da döner. Takip açıkken süre, kişi görünmediği sürece sayılır.
 
 ## Açılış ve kapanış
 
-**Araçlar** sekmesinin en üstünde birbirinden bağımsız iki seçenek vardır, ikisi de başta açıktır.
+**Ayarlar > Açılış ve kapanış** bölümünde birbirinden bağımsız iki seçenek vardır, ikisi de başta açıktır.
 
-- **Açılışta kamerayı aç ve dön:** Kadraj bağlanırken kamera kapalıysa önce onu açar, görüntü gelince **Başla** seçili konuma döner. Kapalıyken Kadraj yine bağlanmayı dener ama kamerayı açmaz ve döndürmez.
-- **Çıkışta dön ve kamerayı kapat:** **Bağlantıyı kes** düğmesi veya pencereyi kapatmak sırayla şunları yapar: kamera **Bekle** seçili konuma döner, vardıktan sonra kapanır, en son bağlantı kesilir. Bu sırada **Hemen kes** ile beklemeden çıkabilirsin, o zaman kamera açık kalabilir. Kamera kapatılamazsa pencere açık kalır ve bunu yazar.
+- **Açılışta kamerayı aç ve dön:** Kadraj bağlanırken kamera kapalıysa önce onu açar, görüntü gelince başlangıç konumuna döner. Bu seçenek kapalıyken kapalı kameraya da bağlanılır, kamera ancak sen **Kamerayı aç** deyince açılır.
+- **Çıkışta dön ve kamerayı kapat:** **Bağlantıyı kes ve çık** deyince pencere kapanır. Kamera bekleme konumuna döner, vardıktan sonra kapanır, en son Kadraj tamamen kapanır. Bunu simgenin üzerinde izleyebilirsin. Kamera kapatılamazsa pencere geri gelir ve bunu yazar.
 
-Kamerayı açıp kapatmak için TP-Link şifresinin girilmiş olması gerekir. Kapalı kamera telefondaki Tapo uygulamasında da görüntü vermez.
+**Kamerayı kapat** düğmesi de önce bekleme konumuna döner, ama bağlantıyı kesmez. Kamerayı açıp kapatmak için TP-Link şifresinin girilmiş olması gerekir. Kapalı kamera telefondaki Tapo uygulamasında da görüntü vermez.
 
 ## Kamera ayarları
 
-**Tarih ve saat** kapalıyken Kadraj, kameranın görüntüye yazdığı tarihi bağlanınca siler. **Tapo yazısı** kapalıyken köşedeki logo önizleme, sanal kamera, fotoğraf ve kayıttan çıkarılır. Logonun altı çevresindeki görüntüyle doldurulur, kameranın kendisinde logo açık kalır. Gece modu ve kamerayı kapatma için Tapo uygulamasına girdiğin TP-Link hesabının şifresi gerekir, çünkü C211 bunları ONVIF ile sunmaz. Bu, kamera hesabının şifresi değildir. Google veya Apple ile giriyorsan önce Tapo uygulamasında bir şifre belirle. Şifre ağa gönderilmez ve `hesap.dat` içinde şifreli tutulur. Yanlış şifre yeniden denenmez, çünkü kamera girişi bir süre kilitleyebilir. Kapalı kamera görüntü vermez, bağlantı ekranındaki **Kapalı kamerayı aç** düğmesi onu açar.
+**Ayarlar > Görüntü ve renk** bölümünde **Tarih ve saat yazısı** kapalıyken Kadraj, kameranın görüntüye yazdığı tarihi bağlanınca siler. **Tapo yazısı** kapalıyken köşedeki logo önizleme, sanal kamera, fotoğraf ve kayıttan çıkarılır. Logonun altı çevresindeki görüntüyle doldurulur, kameranın kendisinde logo açık kalır. Gece modu ve kamerayı kapatma için Tapo uygulamasına girdiğin TP-Link hesabının şifresi gerekir, çünkü C211 bunları ONVIF ile sunmaz. Bu, kamera hesabının şifresi değildir. Google veya Apple ile giriyorsan önce Tapo uygulamasında bir şifre belirle. Şifre ağa gönderilmez ve `hesap.dat` içinde şifreli tutulur. Yanlış şifre yeniden denenmez, çünkü kamera girişi bir süre kilitleyebilir.
 
 ## Bağlantı koparsa
 
-Görüntü bir kez geldikten sonra bağlantı kesilirse Kadraj kendisi yeniden bağlanır. Denemeler arasında 1 ile 5 saniye bekler ve sen **Bağlantıyı kes** diyene kadar sürdürür. Bu sırada önizleme, sanal kamera ve kayıt son kareyi gösterir. Karşı taraf donmuş görüntü görür. İlk bağlantı hiç kurulamazsa veya kamera hesabı reddedilirse deneme durur ve nedeni yazılır. Otomatik giriş her açılışta yalnızca bir kez denenir, çünkü yanlış parolayı tekrarlamak kamera hesabını kilitleyebilir.
+Görüntü bir kez geldikten sonra bağlantı kesilirse Kadraj kendisi yeniden bağlanır. Denemeler arasında 1 ile 5 saniye bekler ve sen **Bağlantıyı kes ve çık** diyene kadar sürdürür. Bu sırada önizleme, sanal kamera ve kayıt son kareyi gösterir. Karşı taraf donmuş görüntü görür. İlk bağlantı hiç kurulamazsa veya kamera hesabı reddedilirse deneme durur ve nedeni yazılır. Otomatik giriş her açılışta yalnızca bir kez denenir, çünkü yanlış parolayı tekrarlamak kamera hesabını kilitleyebilir.
 
 ## Kısayollar
 
 Kısayollar ekranında bir eylemin yanındaki kutuya tıkla ve istediğin tuşa ya da tuş birleşimine bas. Örneğin 2× için Shift + F7, 5× için F8 seçebilirsin. × atamayı siler, Esc iptal eder. Ayarlar otomatik kaydedilir. Windows’un ayırdığı kombinasyonlar çalışmayabilir.
 
-Bağlantı sırasında kısayollar diğer uygulamalarda da çalışır. Yazarken yanlışlıkla kamerayı oynatmamak için tek harf yerine işlev tuşlarını tercih edebilirsin. Kurulum ve kısayol pencereleri açıkken atamalar duraklatılır.
+Bağlantı sırasında kısayollar diğer uygulamalarda da çalışır. Yazarken yanlışlıkla kamerayı oynatmamak için tek harf yerine işlev tuşlarını tercih edebilirsin. Yardım ve kısayol pencereleri açıkken atamalar duraklatılır.
 
 | İşlem | Varsayılan |
 |---|---|
@@ -70,7 +81,7 @@ Bu bilgisayarda 16 mantıksal işlemci üzerinden her koşul için 15 saniyelik 
 | Önizleme | %2,58 | %1,33 |
 | Önizleme ve OBS | %3,17 | %1,27 |
 
-Tablo, ana akış 1280 × 720’ye küçültülürken alındı. Kendi çözünürlüğünde işleme daha fazla işlemci ve bellek kullanır, yeni sürüm bu bilgisayarda henüz ölçülmedi. Yük fazla gelirse **Düşük bant** akışını seç.
+Tablo, ana akış 1280 × 720’ye küçültülürken alındı. Kendi çözünürlüğünde işleme daha fazla işlemci ve bellek kullanır, yeni sürüm bu bilgisayarda henüz ölçülmedi. Yük fazla gelirse **Düşük** görüntü kalitesini seç.
 
 Kısa ölçümlerde zamanlama farkları olabilir. Bunlar gerçek RTSP akışı, görüşme veya yapay zekâ takibi için bir üst sınır değildir. Yeni sürüm desteklenen sistemlerde önizlemeyi GPU ile çizer. Sanal kameraya NV12 görüntü verir.
 
@@ -84,7 +95,7 @@ Kamera hesabı Kadraj.exe yanındaki `hesap.dat` dosyasında, Windows (DPAPI) il
 
 Rust x64 (GNU veya MSVC) ile proje klasöründe `cargo build --release --locked` ve `cargo test --release --locked` çalıştırılabilir. Exe simgesi için GNU ile `windres`, MSVC ile Windows SDK gerekir. Bulunamazsa exe simgesiz derlenir. Derlediğin exe'yi modeller ve onnxruntime.dll ile aynı klasöre koy. Testler için FFmpeg, boş bir yerel TCP 2020 portu ve kapalı sanal kamera gerekir.
 
-40 testin tamamı 22 Aralık 2026’da Windows’ta geçti. Yeniden bağlanma, kayıt ve hata mesajları Linux’ta derlenen bir test sürümünde, yerel RTSP test sunucusuyla 2304 × 1296 akışta denendi. Motor ve kişi takibi 22 Aralık 2026’da gerçek C211 ile denendi: 63 saniyede motor hatası olmadı, kişi beş kez görüntüden çıktı ve beşinde de yeniden bulundu. Yüz takibi yeni yöntemle denenmedi. Discord ve Escom görüşmeleri henüz denenmedi.
+41 testin tamamı 22 Aralık 2026’da Windows’ta geçti. Yeniden bağlanma, kayıt ve hata mesajları Linux’ta derlenen bir test sürümünde, yerel RTSP test sunucusuyla 2304 × 1296 akışta denendi. Motor ve kişi takibi 22 Aralık 2026’da gerçek C211 ile denendi: 63 saniyede motor hatası olmadı, kişi beş kez görüntüden çıktı ve beşinde de yeniden bulundu. Yüz takibi yeni yöntemle denenmedi. Discord ve Escom görüşmeleri henüz denenmedi.
 
 - Kamera ayarlarının giriş yöntemi [pytapo](https://github.com/JurajNyiri/pytapo) ve [tapo-v4-protocol](https://github.com/freeKC/tapo-v4-protocol) projelerinden (MIT) uyarlandı.
 - [TP-Link RTSP ve ONVIF rehberi](https://www.tp-link.com/us/support/faq/2680/)

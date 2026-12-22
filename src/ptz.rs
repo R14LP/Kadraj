@@ -327,7 +327,10 @@ struct Motor {
 impl Motor {
     fn allowed(&self) -> bool {
         let s = self.sh.lock().unwrap();
-        s.run && !s.desk.stop && !s.desk.privacy && s.desk.frozen.is_none()
+        // On the way out the camera turns even with a black screen.
+        s.run
+            && (s.desk.leaving.is_some()
+                || !s.desk.stop && !s.desk.privacy && s.desk.frozen.is_none())
     }
     fn once(&self, action: &str, body: &str) -> Result<String> {
         let l = self.link.as_ref().context("ONVIF yanıt vermedi")?;
@@ -719,7 +722,7 @@ pub fn start(c: Camera, sh: Shared) {
                 let mut s = sh.lock().unwrap();
                 if !s.run {
                     let home = s.home().filter(|_| {
-                        s.desk.lib.home_exit && s.precise && s.desk.leaving.is_none()
+                        s.desk.lib.home_exit && s.precise && !s.desk.ending && !s.desk.cam.off
                     });
                     drop(s);
                     if let Some(at) = home {

@@ -319,21 +319,21 @@ fn session(c: &Camera, shared: &Shared, signal: &SyncSender<()>) -> (bool, Optio
         });
     (flags.seen.load(Relaxed), res.err().map(judge))
 }
-/// The reason to show if there is no picture because the camera is switched off.
-fn closed(sh: &Shared) -> Option<String> {
+/// True if there is no picture because the camera is switched off.
+fn closed(sh: &Shared) -> bool {
     let begin = Instant::now();
     loop {
         let s = sh.lock().unwrap();
         let cam = &s.desk.cam;
         if cam.known || !cam.alive || !s.run || begin.elapsed() > ms(4000) {
-            let text = "Kamera kapalı. Önce “Kapalı kamerayı aç” düğmesine bas.";
-            return (cam.known && cam.off).then(|| text.into());
+            return cam.known && cam.off;
         }
         drop(s);
         thread::sleep(ms(50));
     }
 }
 pub fn start(c: Camera, shared: Shared, ctx: egui::Context) {
+    shared.lock().unwrap().desk.video_live = true;
     thread::spawn(move || {
         // The renderer outlives single connections, so the virtual camera and a
         // recording hold the last picture while the network recovers.
@@ -363,8 +363,25 @@ pub fn start(c: Camera, shared: Shared, ctx: egui::Context) {
             // A first attempt that never showed a picture is most likely a wrong setting.
             let woke = shared.lock().unwrap().desk.cam.woke;
             let warming = !had && woke.is_some_and(|t| t.elapsed() < ms(40_000));
-            if end.stop || c.demo || !(had || warming) {
-                break Some(closed(&shared).unwrap_or(end.text));
+            let off = !had && !c.demo && closed(&shared);
+            if end.stop || c.demo || !(had || warming || off) {
+                break Some(end.text);
+            }
+            if off {
+                // Stay connected, so the camera can be switched on from here.
+                tray::redraw(&ctx);
+                loop {
+                    thread::sleep(ms(100));
+                    let s = shared.lock().unwrap();
+                    if !s.run {
+                        break 'link None;
+                    }
+                    if !s.desk.cam.off {
+                        break;
+                    }
+                }
+                wait = 1;
+                continue;
             }
             if seen {
                 wait = 1;
@@ -374,7 +391,7 @@ pub fn start(c: Camera, shared: Shared, ctx: egui::Context) {
                 s.lost = had;
                 s.fps = 0;
             }
-            ctx.request_repaint();
+            tray::redraw(&ctx);
             let until = Instant::now() + Duration::from_secs(wait);
             while Instant::now() < until {
                 thread::sleep(ms(50));
@@ -397,8 +414,9 @@ pub fn start(c: Camera, shared: Shared, ctx: egui::Context) {
         s.frame = None;
         s.cast = false;
         s.lost = false;
+        s.desk.video_live = false;
         drop(s);
-        ctx.request_repaint();
+        tray::redraw(&ctx);
     });
 }
 
@@ -674,7 +692,7 @@ fn render(shared: Shared, ctx: egui::Context, frames: std::sync::mpsc::Receiver<
             media::record(shared.clone());
         }
         if !hide || hide != prev_preview || prev_record != record || photo {
-            ctx.request_repaint();
+            tray::redraw(&ctx);
         }
         prev_record = record;
         prev_preview = hide;

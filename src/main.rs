@@ -18,6 +18,7 @@ mod preview;
 mod ptz;
 mod tapo;
 mod track;
+mod tray;
 mod video;
 use eframe::egui;
 use std::{
@@ -137,6 +138,9 @@ impl Default for State {
 mod follow;
 mod ui;
 fn main() -> eframe::Result<()> {
+    if tray::second() {
+        return Ok(());
+    }
     eframe::run_native(
         "Kadraj  •  Tapo C211",
         eframe::NativeOptions {

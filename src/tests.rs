@@ -398,7 +398,8 @@ fn onvif_loopback() {
     }
     // Leaving in order: turn, arrive, switch off, disconnect. Then once more with a camera that
     // refuses to switch off, and once ended by the user on the way.
-    for case in 0..3 {
+    // The fourth only switches the camera off and stays connected.
+    for case in 0..4 {
         let shared = Arc::new(Mutex::new(State {
             run: true,
             frame: Some(video::Pic::blank()),
@@ -435,7 +436,7 @@ fn onvif_loopback() {
                 if s.precise && !asked {
                     asked = true;
                     drop(s);
-                    leave::start(shared.clone(), egui::Context::default());
+                    leave::start(shared.clone(), egui::Context::default(), case != 3);
                     keys::act(&mut shared.lock().unwrap(), 0);
                     continue;
                 }
@@ -446,6 +447,10 @@ fn onvif_loopback() {
                     s.desk.cam.off = case != 1;
                 }
                 if case == 2 && moving == 2 {
+                    s.run = false;
+                }
+                if case == 3 && s.run && off_at.is_some() && s.desk.leaving.is_none() {
+                    assert!(s.desk.cam.off && !s.desk.ending, "only the camera is switched off");
                     s.run = false;
                 }
                 if asked && !s.run && !s.desk.motor_live {
@@ -484,7 +489,7 @@ fn onvif_loopback() {
         // Four reports on the way. The camera is switched off only at the fourth.
         assert_eq!(off_at, (case != 2).then_some(4));
         assert_eq!(s.desk.failed, case == 1);
-        assert!(case == 2 || s.message.contains(["kapatıldı", "hâlâ açık"][case]), "{}", s.message);
+        assert_eq!(s.message.contains("hâlâ açık"), case == 1, "{}", s.message);
     }
 }
 

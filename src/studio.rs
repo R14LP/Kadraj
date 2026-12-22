@@ -83,6 +83,14 @@ pub struct Slot {
     pub name: String,
     pub shot: Option<Shot>,
 }
+impl Slot {
+    pub fn label(&self, i: usize) -> String {
+        match self.name.trim() {
+            "" => format!("Plan {}", i + 1),
+            t => t.to_owned(),
+        }
+    }
+}
 /// A saved camera angle.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Spot {
@@ -183,9 +191,13 @@ pub struct Desk {
     pub used: Option<Instant>,
     /// True until the motor thread has ended.
     pub motor_live: bool,
+    /// True until the picture threads have ended.
+    pub video_live: bool,
     pub cam: tapo::Cam,
-    /// What happens right now while the connection is being closed in order.
+    /// What happens right now while the camera is being switched off in order.
     pub leaving: Option<String>,
+    /// The connection and the app end after that.
+    pub ending: bool,
     /// The camera has reached the waiting position, or cannot.
     pub settled: bool,
     /// The camera could not be switched off.
