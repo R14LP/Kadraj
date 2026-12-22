@@ -1,0 +1,73 @@
+# Kadraj • Tapo C211
+
+Windows x64 için yerel RTSP görüntüleyici ve sanal kamera. Kadraj.exe’yi klasöründeki DLL ve iki ONNX modeliyle birlikte tut. Bu bilgisayarda FFmpeg ve OBS Studio 33.0.3 ile denendi. Başka bilgisayarda FFmpeg'i PATH'e ekle veya ffmpeg.exe dosyasını Kadraj.exe yanına koy. OBS Studio'yu Windows yükleyicisiyle kur.
+
+## Önce kamerasız dene
+
+1. OBS kapalıyken **Kamerasız dene** seçeneğine bas. Renkli hareketli deseni görmelisin.
+2. **Sanal kamerayı başlat** düğmesine bas. Discord’da Kullanıcı Ayarları > Ses ve Görüntü > Kamera bölümünde **OBS Virtual Camera** seç. Escom’da kamera seçicisini kullan. Tarayıcı kamera izni isteyebilir. Bazı hizmetler sanal kamera kullanımını kısıtlayabilir.
+3. Önizleme ve çıkış aynı kadrajı gösterir. Mikrofonu görüşme uygulamasından ayrıca seç. **Bağlantıyı kes** test görüntüsünü ve sanal çıkışı durdurur.
+
+## Kamera gelince
+
+1. Telefonundaki Tapo uygulamasında C211’i 2,4 GHz Wi-Fi ağına ekle. İlk kurulum için internet gerekebilir. PC aynı yerel ağda olmalı. Mümkünse PC'yi modeme Ethernet ile bağla.
+2. Kamera ayarları > Gelişmiş ayarlar > Kamera hesabı bölümünde ayrı bir yerel hesap oluştur. Bu alana TP-Link bulut hesabının parolasını yazma. Cihaz bilgilerinden kameranın IPv4 adresini bul. Uygulamada **Me > Third-Party Services > Third-Party Compatibility** ayarını aç. Eski sürümlerde bu ayar Tapo Lab altındadır.
+3. Kadraj’a yalnızca IP, yerel kullanıcı adı ve parolayı gir. **Ana akış** /stream1, **Düşük bant** /stream2 kullanır. RTSP adresi örneği `rtsp://192.168.1.120:554/stream1`. Kimlik bilgilerini adrese ekleme.
+4. **Kameraya bağlan** düğmesine bas. Görüntü geldikten sonra yön düğmelerini birer kez dene. Kısa basış küçük bir adım atar, basılı tutarsan bırakana kadar döner. Adımın boyunu **Araçlar > Motor ve takip > Hareket süresi** ile değiştir. Cihaz yazılımına göre ONVIF hareket desteği değişebilir. Kamera yanıt vermeden bağlantıyı kapatırsa Kadraj komutu kendisi yeniden gönderir. Komut kabul edilmezse kameranın yanıtı ekranda yazar. Motor yanıtları Kadraj.exe yanındaki `motor-kayit.txt` dosyasına kaydedilir, dosyada kullanıcı adı ve parola yoktur. Motor tepki vermiyorsa TCP 2020 erişimini ve kamera hesabını kontrol et. Kadraj ONVIF girişinde kameranın kendi saatini kullanır, bu yüzden kamera saatinin kayması sorun olmamalıdır. Video için TCP 554 gerekir. Modemde port yönlendirmesi açma.
+5. **Kişi** veya **Yüz** seç. Birden çok hedef varsa önce merkeze ve güven puanına, sonra bir önceki konuma öncelik verilir. Kimlik tanıma yapılmaz. Kamera kendi kendine de takip ediyorsa Tapo'daki takibi kapat. Motorla takibi kapattığında dijital takip için 1× üzerinde yakınlaştır. Yön tuşu otomatik takibi kapatır. Tek bir başarısız komut takibi kapatmaz. Motorla takipte Kadraj kameranın açısını okur, senin odadaki yönünü ve hızını hesaplar. Motor yavaş başlar, gerekirse kademe kademe hızlanır ve sana yaklaşınca yavaşlayarak durur. Görüntünün kenarına yaklaşırsan daha çabuk hızlanır. Bu modda kamera aynı anda tek eksende döner. Sen ortadayken kamera durur, küçük hareketlerde dönmez. Görüntüden çıkarsan gittiğin yöne doğru yaklaşık 80, sonra 160 derece arar. Bulamazsa 8 saniye sonra seni son gördüğü yere döner ve bekler. Ortadayken kaybolursan 2,5 saniye bekler, sonra bir kez iki yana bakar. Ekran ve afişlerdeki küçük insan resimleri yeni hedef sayılmaz. Hızlı koşan birini motor yakalayamayabilir. Dur, sonraki adımları iptal eder. Başlamış hareket kısa adım sonunda durur.
+6. Sanal çıkışı başlat ve görüşme uygulamasından seç. OBS’de aynı anda sanal kamera yayını başlatma. Kadraj açık kalmalı.
+
+## Bağlantı koparsa
+
+Görüntü bir kez geldikten sonra bağlantı kesilirse Kadraj kendisi yeniden bağlanır. Denemeler arasında 1 ile 5 saniye bekler ve sen **Bağlantıyı kes** diyene kadar sürdürür. Bu sırada önizleme, sanal kamera ve kayıt son kareyi gösterir. Karşı taraf donmuş görüntü görür. İlk bağlantı hiç kurulamazsa veya kamera hesabı reddedilirse deneme durur ve nedeni yazılır.
+
+## Kısayollar
+
+Kısayollar ekranında bir eylemin yanındaki kutuya tıkla ve istediğin tuşa ya da tuş birleşimine bas. Örneğin 2× için Shift + F7, 5× için F8 seçebilirsin. × atamayı siler, Esc iptal eder. Ayarlar otomatik kaydedilir. Windows’un ayırdığı kombinasyonlar çalışmayabilir.
+
+Bağlantı sırasında kısayollar diğer uygulamalarda da çalışır. Yazarken yanlışlıkla kamerayı oynatmamak için tek harf yerine işlev tuşlarını tercih edebilirsin. Kurulum ve kısayol pencereleri açıkken atamalar duraklatılır.
+
+| İşlem | Varsayılan |
+|---|---|
+| Yön | Ctrl + Alt + ok tuşları |
+| Yakınlaştır / uzaklaştır | Ctrl + Alt + Page Up / Page Down |
+| 1× görünüm | Ctrl + Alt + Home |
+| 2×, 5× ve 10× | İlk açılışta boş |
+
+## Yumuşak zoom
+
+Önizlemenin altından 1×, 2×, 5× veya 10× seç. Kaydırıcı ara değerleri, + ve − düğmeleri 0,25× adımları ayarlar. Yeşil sayı geçiş sırasında gerçek büyütmeyi gösterir. Aynı geçiş sanal kameraya da uygulanır. Ana akış 16:9 ve en fazla 2560 × 1440 ise kendi çözünürlüğünde işlenir ve önce kırpılır. 2304 × 1296 bir akışta yaklaşık 1,8× büyütmeye kadar ayrıntı kaybı olmaz. Daha yüksek seviyelerde, özellikle 10×’te ayrıntı azalır.
+
+Sağdaki **Zoom hızı** kaydırıcısıyla geçişleri 0,25× ile 3× arasında ayarla. 1× düğmesi standart hıza döner. Hız tercihi kaydedilir.
+
+Yakınlaştırdıktan sonra önizlemeyi sol fare tuşuyla sürükle. Bu hareket otomatik takibi kapatır ve yalnızca dijital kadrajı değiştirir. Önizlemeye çift tıklamak aynı büyütmede kadrajı ortalar. 1× büyütmeye döndüğünde tüm görüntü görünür.
+
+## CPU ölçümü
+
+Bu bilgisayarda 16 mantıksal işlemci üzerinden her koşul için 15 saniyelik birer ölçüm alındı. Kadraj ve ona bağlı FFmpeg'in işlemci süreleri toplam kapasiteye oranlandı. Hareketli test deseni 1280 × 720, 20 fps, sabit 5× zoom ve takip kapalıyken kullanıldı. OBS satırında sanal çıkış açık, görüşme uygulaması bağlı değildi.
+
+| Durum | Önce | Sonra |
+|---|---:|---:|
+| Önizleme | %2,58 | %1,33 |
+| Önizleme ve OBS | %3,17 | %1,27 |
+
+Tablo, ana akış 1280 × 720’ye küçültülürken alındı. Kendi çözünürlüğünde işleme daha fazla işlemci ve bellek kullanır, yeni sürüm bu bilgisayarda henüz ölçülmedi. Yük fazla gelirse **Düşük bant** akışını seç.
+
+Kısa ölçümlerde zamanlama farkları olabilir. Bunlar gerçek RTSP akışı, görüşme veya yapay zekâ takibi için bir üst sınır değildir. Yeni sürüm desteklenen sistemlerde önizlemeyi GPU ile çizer. Sanal kameraya NV12 görüntü verir.
+
+## Yerel ağ ve gecikme
+
+Kadraj yalnızca özel IPv4 adreslerini kabul eder. Video TCP üzerinden H.264 olarak gelir. Önizlemenin üstünde işlenen çözünürlük yazar. Sanal kamera, fotoğraf ve kayıt 1280 × 720’dir. Sanal sürücü 30 fps bildirir, benzersiz kare sayısı kameraya bağlıdır. Önizlemedeki fps değeri alınan kareleri sayar. RTSP, Wi-Fi ve kod çözme gecikme ekler. Takılma varsa düşük bant seçeneğini dene.
+
+Parola diske veya FFmpeg komut satırına yazılmaz. IP, akış seçimi ve kısayollar ayarlar.json içinde tutulur. Görüntü yalnızca sen **Fotoğraf** veya **Video kaydı** seçince, Kadraj.exe yanındaki `Medya` klasörüne kaydedilir. Videolar 1280 × 720, 20 fps, sessiz MKV dosyasıdır. RTSP şifreli değildir, güvenilir ağ kullan. Kameranın kendi internet bağlantısını engellemek için kurulumdan sonra yönlendiricide kameraya sabit DHCP adresi ayır ve yalnızca kameranın WAN erişimini engelle. LAN erişimini koru. Bulut özellikleri ve saat eşitleme etkilenebilir. Kadraj yönlendiricini değiştirmez. Discord veya Escom aramada görüntüyü karşı tarafa iletir.
+
+## Kaynak ve doğrulama
+
+Rust MSVC x64 ile proje klasöründe `cargo build --release --locked` ve `cargo test --release --locked` çalıştırılabilir. Derlediğin exe'yi modeller ve onnxruntime.dll ile aynı klasöre koy. Testler için FFmpeg, boş bir yerel TCP 2020 portu ve kapalı sanal kamera gerekir.
+
+32 testin 30’u Wine üzerinde geçti. FFmpeg isteyen iki test (`preview` ve `local_recording`) bu sürümde Windows’ta çalıştırılmadı. Yeniden bağlanma, kayıt ve hata mesajları Linux’ta derlenen bir test sürümünde, yerel RTSP test sunucusuyla 2304 × 1296 akışta denendi. Motor ve kişi takibi 22 Aralık 2026’da gerçek C211 ile denendi: 63 saniyede motor hatası olmadı, kişi beş kez görüntüden çıktı ve beşinde de yeniden bulundu. Yüz takibi yeni yöntemle denenmedi. Discord ve Escom görüşmeleri henüz denenmedi.
+
+- [TP-Link RTSP ve ONVIF rehberi](https://www.tp-link.com/us/support/faq/2680/)
+- [OBS Studio](https://obsproject.com/) ve [FFmpeg](https://ffmpeg.org/)
+- [UltraFace RFB 320](https://github.com/Linzaer/Ultra-Light-Fast-Generic-Face-Detector-1MB) ve [OpenCV Zoo YOLOX](https://github.com/opencv/opencv_zoo/tree/main/models/object_detection_yolox)
+- [ONNX Runtime](https://github.com/microsoft/onnxruntime) 1.28.0. Lisans dosyaları bu klasördedir.

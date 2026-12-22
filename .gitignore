@@ -1,0 +1,14 @@
+# Derleme çıktıları
+/target/
+*.exe
+
+# Kişisel veriler: kamera hesabı, ayarlar, çekilen görüntüler
+hesap.dat
+ayarlar.json
+/Medya/
+
+# Çalışma günlükleri
+*-kayit*.txt
+takip-izle.txt
+lab-komut.txt
+/yedek/gunlukler/

@@ -1,0 +1,324 @@
+use super::*;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Debug)]
+#[serde(default)]
+pub struct Look {
+    pub mirror: bool,
+    pub invert: bool,
+    pub light: i16,
+    pub contrast: i16,
+    pub saturation: i16,
+    pub warmth: i16,
+}
+impl Look {
+    pub fn map(self, p: Point) -> Point {
+        (
+            if self.mirror { 1. - p.0 } else { p.0 },
+            if self.invert { 1. - p.1 } else { p.1 },
+        )
+    }
+    pub fn process(self, src: &video::Pic) -> video::Pic {
+        if self == Self::default() {
+            return src.clone();
+        }
+        let w = src.w;
+        let mut v = (*src.data).clone();
+        let (y, uv) = v.split_at_mut(w * src.h);
+        if self.light != 0 || self.contrast != 0 {
+            let table: [u8; 256] = std::array::from_fn(|i| {
+                (((i as i32 - 126) * (100 + self.contrast as i32) / 100) + 126 + self.light as i32)
+                    .clamp(16, 235) as u8
+            });
+            for p in y.iter_mut() {
+                *p = table[*p as usize];
+            }
+        }
+        if self.saturation != 0 || self.warmth != 0 {
+            let lut = |sign: i32| -> [u8; 256] {
+                std::array::from_fn(|i| {
+                    (((i as i32 - 128) * (100 + self.saturation as i32) / 100)
+                        + 128
+                        + sign * self.warmth as i32)
+                        .clamp(16, 240) as u8
+                })
+            };
+            let (u, v) = (lut(-1), lut(1));
+            for pair in uv.chunks_exact_mut(2) {
+                pair[0] = u[pair[0] as usize];
+                pair[1] = v[pair[1] as usize];
+            }
+        }
+        if self.invert {
+            for plane in [&mut *y, &mut *uv] {
+                let (a, b) = plane.split_at_mut(plane.len() / 2);
+                for (l, r) in a.chunks_exact_mut(w).zip(b.rchunks_exact_mut(w)) {
+                    l.swap_with_slice(r);
+                }
+            }
+        }
+        if self.mirror {
+            for row in y.chunks_exact_mut(w) {
+                row.reverse();
+            }
+            for row in uv.chunks_exact_mut(w) {
+                let (l, r) = row.split_at_mut(w / 2);
+                for (a, b) in l.chunks_exact_mut(2).zip(r.rchunks_exact_mut(2)) {
+                    a.swap_with_slice(b);
+                }
+            }
+        }
+        video::Pic::new(w, src.h, v)
+    }
+}
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Shot {
+    pub zoom: f32,
+    pub center: Point,
+    pub speed: f32,
+    pub look: Look,
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Slot {
+    pub name: String,
+    pub shot: Option<Shot>,
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Library {
+    pub slots: [Slot; 6],
+    pub look: Look,
+    pub cut: bool,
+    pub grid: bool,
+    pub cross: bool,
+    pub safe: bool,
+    pub wheel: bool,
+    pub interval: u64,
+    pub step: u64,
+    pub threshold: f32,
+    pub cadence: u64,
+    pub delay: u64,
+    pub flip_x: bool,
+    pub flip_y: bool,
+}
+impl Default for Library {
+    fn default() -> Self {
+        Self {
+            slots: Default::default(),
+            look: Look::default(),
+            cut: false,
+            grid: false,
+            cross: false,
+            safe: false,
+            wheel: true,
+            interval: 10,
+            step: 140,
+            threshold: 0.135,
+            cadence: 125,
+            delay: 0,
+            flip_x: false,
+            flip_y: false,
+        }
+    }
+}
+#[derive(Default)]
+pub struct Desk {
+    pub display_center: Point,
+    pub lib: Library,
+    pub active: Option<usize>,
+    pub tour: Option<Instant>,
+    pub ease: bool,
+    pub snap: bool,
+    pub undo: Option<Shot>,
+    pub privacy: bool,
+    pub frozen: Option<video::Pic>,
+    pub photo: Option<Instant>,
+    pub record: bool,
+    pub started: Option<Instant>,
+    pub finalizing: bool,
+    pub toast: Option<(Instant, String)>,
+    pub goto: Option<String>,
+    pub refresh: bool,
+    pub positions: Vec<(String, String)>,
+    pub position_msg: String,
+    pub stop: bool,
+    pub preview_off: bool,
+    pub output: Option<Arc<Vec<u8>>>,
+}
+impl State {
+    pub fn notify(&mut self, t: impl Into<String>) {
+        self.desk.toast = Some((Instant::now(), t.into()));
+    }
+    pub fn manual(&mut self) {
+        self.desk.active = None;
+        self.desk.tour = None;
+        self.desk.ease = false;
+        self.desk.snap = false;
+    }
+    /// True while the motor follows a person by angle.
+    pub fn following(&self) -> bool {
+        self.precise
+            && self.mode != 0
+            && self.motor
+            && !self.lost
+            && !self.desk.privacy
+            && self.desk.frozen.is_none()
+    }
+    pub fn stop_follow(&mut self) {
+        self.mode = 0;
+        self.target = None;
+        self.command = None;
+        self.desk.goto = None;
+    }
+    pub fn shot(&self) -> Shot {
+        Shot {
+            zoom: self.zoom,
+            center: video::bounds(
+                if self.mode == 0 {
+                    self.pan
+                } else {
+                    self.center
+                },
+                self.zoom,
+            ),
+            speed: self.speed,
+            look: self.desk.lib.look,
+        }
+    }
+    pub fn save_slot(&mut self, i: usize) {
+        let shot = self.shot();
+        let slot = &mut self.desk.lib.slots[i];
+        slot.shot = Some(shot);
+        if slot.name.trim().is_empty() {
+            slot.name = format!("Plan {}", i + 1);
+        }
+        self.desk.active = Some(i);
+        self.notify("Preset kaydedildi");
+    }
+    fn apply_shot(&mut self, shot: Shot) {
+        self.stop_follow();
+        self.zoom = shot.zoom.clamp(1., 10.);
+        self.speed = shot.speed.clamp(0.25, 3.);
+        self.pan = video::bounds(shot.center, self.zoom);
+        self.desk.lib.look = shot.look;
+        self.desk.snap = self.desk.lib.cut;
+        self.desk.ease = !self.desk.lib.cut;
+    }
+    pub fn recall(&mut self, i: usize) {
+        if let Some(shot) = self.desk.lib.slots[i].shot {
+            self.desk.undo = Some(self.shot());
+            self.apply_shot(shot);
+            self.desk.active = Some(i);
+            if self.desk.tour.is_some() {
+                self.desk.tour = Some(Instant::now());
+            }
+        } else {
+            self.notify("Önce bir kadraj kaydet");
+        }
+    }
+    pub fn undo_shot(&mut self) {
+        if let Some(old) = self.desk.undo.take() {
+            self.manual();
+            self.desk.undo = Some(self.shot());
+            self.apply_shot(old);
+        }
+    }
+    pub fn next_shot(&mut self) {
+        let start = self.desk.active.unwrap_or(5);
+        for j in 1..=6 {
+            let i = (start + j) % 6;
+            if self.desk.lib.slots[i].shot.is_some() {
+                self.recall(i);
+                return;
+            }
+        }
+        self.notify("Kayıtlı preset yok");
+    }
+    pub fn privacy(&mut self) {
+        self.desk.privacy = !self.desk.privacy;
+        self.desk.frozen = None;
+        self.desk.photo = None;
+        self.stop_follow();
+        self.manual();
+        self.desk.stop = true;
+    }
+    pub fn freeze(&mut self) {
+        if self.desk.privacy {
+            return;
+        }
+        if self.desk.frozen.is_some() {
+            self.desk.frozen = None;
+        } else {
+            self.desk.frozen = self.raw.clone();
+            self.pan = self.center;
+            self.stop_follow();
+            self.manual();
+        }
+    }
+    pub fn capture(&mut self) {
+        if self.desk.privacy {
+            return;
+        }
+        self.desk.photo = if self.desk.photo.is_some() {
+            None
+        } else {
+            Some(Instant::now() + ms(self.desk.lib.delay.min(10) * 1000))
+        };
+    }
+    pub fn toggle_record(&mut self) {
+        if !self.desk.finalizing && (self.desk.record || !self.desk.privacy) {
+            self.desk.record = !self.desk.record;
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn restore() {
+        let mut s = State::default();
+        s.zoom = 3.;
+        s.pan = (0.25, 0.6);
+        s.speed = 2.;
+        s.desk.lib.look.light = 20;
+        s.save_slot(5);
+        s.zoom = 1.;
+        s.speed = 1.;
+        s.desk.lib.look.light = 0;
+        s.recall(5);
+        assert_eq!(s.speed, 2.);
+        assert_eq!(s.pan, (0.25, 0.6));
+        assert_eq!(s.desk.lib.look.light, 20);
+        s.undo_shot();
+        assert_eq!(s.zoom, 1.);
+        s.save_slot(2);
+        assert_eq!(s.desk.active, Some(2));
+        s.next_shot();
+        assert_eq!(s.desk.active, Some(5));
+        s.next_shot();
+        assert_eq!(s.desk.active, Some(2));
+    }
+    #[test]
+    fn flip_twice() {
+        let a = Look {
+            mirror: true,
+            invert: true,
+            ..Default::default()
+        };
+        for (w, h) in [(W, H), (2304, 1296)] {
+            let src = video::Pic::new(w, h, (0..w * h * 3 / 2).map(|i| (i % 249) as u8).collect());
+            assert_eq!(a.process(&a.process(&src)).data, src.data);
+        }
+    }
+    #[test]
+    fn privacy_clears_pending_actions() {
+        let mut s = State {
+            mode: 2,
+            command: Some((0., 1.)),
+            ..Default::default()
+        };
+        s.capture();
+        s.privacy();
+        assert!(s.desk.privacy && s.desk.photo.is_none() && s.command.is_none() && s.mode == 0);
+    }
+}
