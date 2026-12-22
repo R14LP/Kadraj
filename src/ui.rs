@@ -138,6 +138,7 @@ pub struct App {
     cloud: String,
     /// The text field that is still being typed.
     draft: String,
+    reveal: bool,
     spot: String,
     /// The account in the encrypted file.
     saved: Option<account::Account>,
@@ -994,7 +995,11 @@ impl App {
     /// Settings inside the camera.
     fn camera(&mut self, ui: &mut Ui, s: &mut State) {
         heading(ui, "Kamera ayarları");
-        ui.checkbox(&mut s.desk.lib.clock, "Görüntüde tarih ve saat");
+        ui.label(text("Görüntüdeki yazılar", 14., SUB));
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut s.desk.lib.clock, "Tarih ve saat");
+            ui.checkbox(&mut s.desk.lib.logo, "Tapo yazısı");
+        });
         let cam = &mut s.desk.cam;
         if cam.known {
             if let Some(now) = cam.want_night.or(cam.night) {
@@ -1015,11 +1020,15 @@ impl App {
             ui.small("Gece modu ve kamerayı kapatma için Tapo uygulamasına girdiğin TP-Link hesabının şifresi gerekir. Şifre ağa gönderilmez, bu bilgisayarda şifreli saklanır.");
             ui.add(
                 TextEdit::singleline(&mut self.draft)
-                    .password(true)
+                    .password(!self.reveal)
                     .hint_text("TP-Link şifresi")
                     .desired_width(f32::INFINITY)
                     .margin(Margin::symmetric(12, 8)),
             );
+            ui.checkbox(&mut self.reveal, "Şifreyi göster");
+            if cam.rejected {
+                ui.small("Bu, Kadraj'a girişteki kamera hesabı şifresi değil. Kamerayı Tapo uygulamasına ekleyen TP-Link hesabının şifresi gerekir. Google veya Apple ile giriyorsan önce Tapo'da şifre belirle.");
+            }
             ui.add_enabled_ui(!self.draft.is_empty(), |ui| {
                 if fill(ui, "Etkinleştir", false) {
                     self.cloud = std::mem::take(&mut self.draft);

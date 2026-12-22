@@ -28,10 +28,11 @@ const N: &str = "03d8bbd6c639c62937b04d997f38c3770719c629d7014d49a24b4f98baa1292
 
 /// The camera refused the password. Repeating it can lock the login for a while.
 #[derive(Debug)]
-struct Rejected;
+struct Rejected(Option<i64>);
 impl std::fmt::Display for Rejected {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("TP-Link şifresi kabul edilmedi.")
+        f.write_str("Kamera bu şifreyi kabul etmedi.")?;
+        self.0.map_or(Ok(()), |n| write!(f, " Kalan deneme: {n}."))
     }
 }
 impl std::error::Error for Rejected {}
@@ -279,7 +280,10 @@ impl Client {
             bail!("Kamera girişi kilitledi. {} dakika sonra yeniden dene.", n / 60 + 1);
         }
         if code == -40401 {
-            return Err(Rejected.into());
+            let left = [&v["error_info"], &v["data"], &v["result"], &v["result"]["data"]]
+                .iter()
+                .find_map(|h| h["remainAttempts"].as_i64());
+            return Err(Rejected(left).into());
         }
         bail!("Kamera girişi kabul etmedi ({code}).")
     }
@@ -294,6 +298,12 @@ impl Client {
         let forms = self.form.map_or(vec![0, 1], |f| vec![f, f]);
         let mut last = None;
         for (i, &form) in forms.iter().enumerate() {
+            // Never use up the attempts that the user still needs.
+            if last.as_ref().is_some_and(|e: &anyhow::Error| {
+                matches!(e.downcast_ref(), Some(Rejected(Some(n))) if *n < 2)
+            }) {
+                break;
+            }
             // Right after a session ends the camera may refuse the correct password once.
             if i > 0 && self.form.is_some() {
                 thread::sleep(ms(2000));
@@ -515,4 +525,21 @@ fn shadow_vectors() {
     ] {
         assert_eq!(shadow(key, prefix).unwrap(), want);
     }
+}
+/// Talks to a simulated camera at the address in KADRAJ_SAHTE_KAMERA.
+#[test]
+#[ignore = "Needs a simulated camera"]
+fn fake_camera() {
+    let addr: SocketAddr = std::env::var("KADRAJ_SAHTE_KAMERA").unwrap().parse().unwrap();
+    let mut c = Client::new(addr, "sahte şifre");
+    assert_eq!(c.night().unwrap(), 0);
+    c.set_night(1).unwrap();
+    assert_eq!(c.night().unwrap(), 1);
+    c.set_off(true).unwrap();
+    assert!(c.off().unwrap());
+    // A lost session is opened again without a visible error.
+    c.open.as_mut().unwrap().stok = "eski".into();
+    assert!(c.off().unwrap());
+    let e = Client::new(addr, "yanlış").night().unwrap_err();
+    assert!(e.is::<Rejected>(), "{e}");
 }

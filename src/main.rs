@@ -1,7 +1,9 @@
 #![windows_subsystem = "windows"]
 mod account;
 mod keys;
+mod logo;
 mod media;
+mod motion;
 mod studio;
 fn icon() -> egui::IconData {
     egui::IconData {
@@ -88,6 +90,8 @@ struct State {
     /// Recent camera angles and where tracking wants to look.
     pose: VecDeque<(Instant, Point)>,
     aim: Option<follow::Aim>,
+    /// The last detection and the arrival time of its picture.
+    sight: Option<(Instant, Point)>,
     /// The angle to which tracking turns now.
     goal: Option<Point>,
     cast: bool,
@@ -119,6 +123,7 @@ impl Default for State {
             precise: false,
             pose: VecDeque::new(),
             aim: None,
+            sight: None,
             goal: None,
             cast: false,
             obs_error: false,

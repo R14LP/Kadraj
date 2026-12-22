@@ -17,13 +17,15 @@ Windows x64 için yerel RTSP görüntüleyici ve sanal kamera. Kadraj.exe’yi k
 5. **Kişi** veya **Yüz** seç. Birden çok hedef varsa önce merkeze ve güven puanına, sonra bir önceki konuma öncelik verilir. Kimlik tanıma yapılmaz. Kamera kendi kendine de takip ediyorsa Tapo'daki takibi kapat. Motorla takibi kapattığında dijital takip için 1× üzerinde yakınlaştır. Yön tuşu otomatik takibi kapatır. Tek bir başarısız komut takibi kapatmaz. Kameranın açısı okunamazsa Kadraj adımlı takibe geçer, bunu Takip bölümünde yazar ve 15 saniyede bir yeniden dener. Motorla takipte Kadraj kameranın açısını okur, senin odadaki yönünü ve hızını hesaplar. Kameraya hız yerine gideceği açı gönderilir. Kalkış ve duruşu kameranın kendisi yapar, motor sabit hızla döner ve seni geçmez. Yön tuşları da böyle çalışır. **Hızlı takip** daha sık bakar ve daha erken döner, motorun en yüksek hızını artırmaz. Sen ortadayken kamera durur, küçük hareketlerde dönmez. Görüntüden çıkarsan gittiğin yöne doğru yaklaşık 80, sonra 160 derece arar. Bulamazsa 8 saniye sonra seni son gördüğü yere döner ve bekler. Ortadayken kaybolursan 2,5 saniye bekler, sonra bir kez iki yana bakar. Ekran ve afişlerdeki küçük insan resimleri yeni hedef sayılmaz. Hızlı koşan birini motor yakalayamayabilir. Dur, sonraki adımları iptal eder. Başlamış hareket kısa adım sonunda durur.
 6. Sanal çıkışı başlat ve görüşme uygulamasından seç. OBS’de aynı anda sanal kamera yayını başlatma. Kadraj açık kalmalı.
 
+Yakınlaştırılmış takipte Kadraj art arda gelen karelerin ne kadar kaydığını ölçer ve kadrajı aynı karede kaydırır. Böylece kamera dönerken görüntü titremez. Karanlıkta veya düz bir duvarda karşılaştıracak ayrıntı olmadığı için kameranın bildirdiği açı kullanılır ve sonuç daha kaba olur.
+
 ## Konumlar
 
 **Kamera > Konumlar** listesinde kamerayı istediğin yöne çevir, ad yaz ve **Burayı ekle** düğmesine bas. Konumun adına basınca kamera oraya döner. **Bekle** düğmesi o konumu bekleme konumu yapar. Kamera 1, 5 veya 15 dakika kullanılmayınca oraya kendiliğinden döner. Takip açıkken süre, kişi görünmediği sürece sayılır. **Beklemeye dön** düğmesi veya Kısayollar ekranında atadığın tuş hemen döndürür. İstersen bağlantı kapanınca da döner.
 
 ## Kamera ayarları
 
-**Görüntüde tarih ve saat** kapalıyken Kadraj, kameranın görüntüye yazdığı tarihi bağlanınca siler. Gece modu ve kamerayı kapatma için Tapo uygulamasına girdiğin TP-Link hesabının şifresi gerekir, çünkü C211 bunları ONVIF ile sunmaz. Şifre ağa gönderilmez ve `hesap.dat` içinde şifreli tutulur. Yanlış şifre yeniden denenmez, çünkü kamera girişi bir süre kilitleyebilir. Bu bölüm gerçek kamerada henüz denenmedi. Kapalı kamera görüntü vermez, bağlantı ekranındaki **Kapalı kamerayı aç** düğmesi onu açar.
+**Tarih ve saat** kapalıyken Kadraj, kameranın görüntüye yazdığı tarihi bağlanınca siler. **Tapo yazısı** kapalıyken köşedeki logo önizleme, sanal kamera, fotoğraf ve kayıttan çıkarılır. Logonun altı çevresindeki görüntüyle doldurulur, kameranın kendisinde logo açık kalır. Gece modu ve kamerayı kapatma için Tapo uygulamasına girdiğin TP-Link hesabının şifresi gerekir, çünkü C211 bunları ONVIF ile sunmaz. Bu, kamera hesabının şifresi değildir. Google veya Apple ile giriyorsan önce Tapo uygulamasında bir şifre belirle. Şifre ağa gönderilmez ve `hesap.dat` içinde şifreli tutulur. Yanlış şifre yeniden denenmez, çünkü kamera girişi bir süre kilitleyebilir. Bu bölüm gerçek kamerada henüz denenmedi. Kapalı kamera görüntü vermez, bağlantı ekranındaki **Kapalı kamerayı aç** düğmesi onu açar.
 
 ## Bağlantı koparsa
 
@@ -73,7 +75,7 @@ Kamera hesabı Kadraj.exe yanındaki `hesap.dat` dosyasında, Windows (DPAPI) il
 
 Rust x64 (GNU veya MSVC) ile proje klasöründe `cargo build --release --locked` ve `cargo test --release --locked` çalıştırılabilir. Exe simgesi için GNU ile `windres`, MSVC ile Windows SDK gerekir. Bulunamazsa exe simgesiz derlenir. Derlediğin exe'yi modeller ve onnxruntime.dll ile aynı klasöre koy. Testler için FFmpeg, boş bir yerel TCP 2020 portu ve kapalı sanal kamera gerekir.
 
-36 testin tamamı 22 Aralık 2026’da Windows’ta geçti. Yeniden bağlanma, kayıt ve hata mesajları Linux’ta derlenen bir test sürümünde, yerel RTSP test sunucusuyla 2304 × 1296 akışta denendi. Motor ve kişi takibi 22 Aralık 2026’da gerçek C211 ile denendi: 63 saniyede motor hatası olmadı, kişi beş kez görüntüden çıktı ve beşinde de yeniden bulundu. Yüz takibi yeni yöntemle denenmedi. Discord ve Escom görüşmeleri henüz denenmedi.
+38 testin tamamı 22 Aralık 2026’da Windows’ta geçti. Yeniden bağlanma, kayıt ve hata mesajları Linux’ta derlenen bir test sürümünde, yerel RTSP test sunucusuyla 2304 × 1296 akışta denendi. Motor ve kişi takibi 22 Aralık 2026’da gerçek C211 ile denendi: 63 saniyede motor hatası olmadı, kişi beş kez görüntüden çıktı ve beşinde de yeniden bulundu. Yüz takibi yeni yöntemle denenmedi. Discord ve Escom görüşmeleri henüz denenmedi.
 
 - Kamera ayarlarının giriş yöntemi [pytapo](https://github.com/JurajNyiri/pytapo) ve [tapo-v4-protocol](https://github.com/freeKC/tapo-v4-protocol) projelerinden (MIT) uyarlandı.
 - [TP-Link RTSP ve ONVIF rehberi](https://www.tp-link.com/us/support/faq/2680/)

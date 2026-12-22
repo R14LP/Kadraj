@@ -184,10 +184,16 @@ impl Feed<'_> {
         let reader = thread::spawn(move || {
             let mut time = Instant::now();
             let mut count = 0;
+            let logo = (!demo).then(|| logo::Logo::new(w, h));
             loop {
                 let mut data = vec![0; w * h * 3 / 2];
                 if output.read_exact(&mut data).is_err() {
                     break;
+                }
+                if let Some(l) = &logo {
+                    if !sh.lock().unwrap().desk.lib.logo {
+                        l.clean(&mut data);
+                    }
                 }
                 let mut s = sh.lock().unwrap();
                 if !s.run {
@@ -461,7 +467,8 @@ fn render(shared: Shared, ctx: egui::Context, frames: std::sync::mpsc::Receiver<
             hide,
             private,
             quick,
-            angle,
+            lock_on,
+            came,
         ) = {
             let mut s = shared.lock().unwrap();
             if !s.run {
@@ -508,10 +515,17 @@ fn render(shared: Shared, ctx: egui::Context, frames: std::sync::mpsc::Receiver<
                 s.desk.preview_off,
                 private,
                 (s.mode != 0).then_some(if s.desk.lib.fast { 12. } else { 7. }),
-                s.following()
-                    .then(|| follow::pose_at(&s.pose, s.last - follow::VIDEO_LAG))
-                    .flatten()
-                    .map(|p| (p, s.aim, (s.desk.lib.flip_x, s.desk.lib.flip_y))),
+                (s.mode != 0 && s.motor).then(|| {
+                    let flip = (s.desk.lib.flip_x, s.desk.lib.flip_y);
+                    let range = if s.precise {
+                        follow::drift(&s.pose, s.last - follow::VIDEO_LAG, flip)
+                    } else {
+                        None
+                    };
+                    let walk = s.aim.filter(|a| !a.search).map_or(0., |a| a.speed.0);
+                    (s.sight, range, follow::across(walk, flip))
+                }),
+                s.last,
             )
         };
         let dt = tick.elapsed().as_secs_f32().min(0.08);
@@ -524,19 +538,21 @@ fn render(shared: Shared, ctx: egui::Context, frames: std::sync::mpsc::Receiver<
             lens.step(goal, dt * speed)
         };
         let old = center;
-        // The angle lock is smooth already. Only the noise of the angle is filtered.
-        let pace = if angle.is_some() { 18. } else { quick.unwrap_or(6. * speed) };
+        let pace = quick.unwrap_or(6. * speed);
         let glide = |x: f32, d: f32| {
-            if snap || !tracking || (x - d).abs() < 0.0001 {
+            if snap || !tracking || lock_on.is_some() || (x - d).abs() < 0.0001 {
                 d
             } else {
                 // Tracking has its own pace. A slow zoom must not make it late.
                 x + (d - x) * (1. - (-pace * dt).exp())
             }
         };
-        let target = if let Some((pose, aim, flip)) = angle {
+        let target = if let Some((sight, range, walk)) = lock_on {
+            if previous.as_ref().is_none_or(|p| !p.same(&data)) {
+                lock.frame(motion::Small::new(&data), came, range);
+            }
             let k = 1. - (-quick.unwrap_or(7.) * dt).exp();
-            lock.step(center, pose, aim, flip, zoom, k)
+            lock.step(center, sight, walk, zoom, k)
         } else {
             lock.reset();
             target

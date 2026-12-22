@@ -114,6 +114,8 @@ pub struct Library {
     pub fast: bool,
     /// The date and time that the camera writes into the picture.
     pub clock: bool,
+    /// The mark of the maker in the corner.
+    pub logo: bool,
 }
 impl Default for Library {
     fn default() -> Self {
@@ -138,6 +140,7 @@ impl Default for Library {
             home_exit: false,
             fast: false,
             clock: false,
+            logo: false,
         }
     }
 }
@@ -219,6 +222,7 @@ impl State {
     }
     pub fn stop_follow(&mut self) {
         self.mode = 0;
+        self.sight = None;
         self.target = None;
         self.command = None;
         self.desk.goto = None;

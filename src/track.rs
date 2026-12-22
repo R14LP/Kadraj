@@ -117,7 +117,7 @@ pub fn start(sh: Shared) {
             // The interval counts from start to start, so detection time is not added to it.
             thread::sleep(ms(cadence).saturating_sub(round.elapsed()).max(ms(10)));
             round = Instant::now();
-            let (mode, raw, prev, angle) = {
+            let (mode, raw, prev, angle, came) = {
                 let s = sh.lock().unwrap();
                 if !s.run {
                     return;
@@ -146,7 +146,7 @@ pub fn start(sh: Shared) {
                     Some((t, p, flip)) => follow.expect(t, p, flip),
                     None => s.target,
                 };
-                (s.mode, s.raw.clone(), prev, angle)
+                (s.mode, s.raw.clone(), prev, angle, s.last)
             };
             let Some(rgb) = raw else { continue };
             if active != mode {
@@ -170,6 +170,7 @@ pub fn start(sh: Shared) {
             s.target = point;
             if point.is_some() {
                 s.desk.used = Some(Instant::now());
+                s.sight = point.map(|p| (came, p));
             }
             if s.following() {
                 if let (Some(at), Some((t, pose, flip))) = (point, angle) {

@@ -830,3 +830,92 @@ fn reads_fault() {
     );
     assert_eq!(reason("HTTP/1.1 500 Error", ""), "500 Error");
 }
+
+/// Watches the running camera without moving it. Prints numbers and saves only the lower left
+/// corner, where the camera writes its logo.
+#[test]
+#[ignore = "Watches the real camera"]
+fn watch_real_camera() {
+    let cfg: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(file("ayarlar.json")).unwrap()).unwrap();
+    let a = account::Account::load().unwrap();
+    let c = Camera {
+        ip: cfg["ip"].as_str().unwrap().parse().unwrap(),
+        user: a.user,
+        pass: a.pass,
+        stream: std::env::var("KADRAJ_AKIS").map_or(1, |v| v.parse().unwrap()),
+        demo: false,
+    };
+    let sh = Arc::new(Mutex::new(State {
+        run: true,
+        ..Default::default()
+    }));
+    video::start(c.clone(), sh.clone(), egui::Context::default());
+    let begin = Instant::now();
+    let s2 = sh.clone();
+    let poll = thread::spawn(move || {
+        let link = discover(&c).ok();
+        let mut m = Motor {
+            c,
+            sh: s2,
+            link,
+            form: 0,
+            stop: 0,
+            target: None,
+        };
+        let mut out = Vec::new();
+        let drive = std::env::var_os("KADRAJ_OYNAT").is_some();
+        let home = m.angle().unwrap();
+        let mut plan = [(0.15, 0.), (-0.15, 0.), (0., 0.), (0., 0.12), (0., 0.), (0.1, 0.), (0., 0.)]
+            .into_iter()
+            .enumerate();
+        let mut next = plan.next();
+        while begin.elapsed() < ms(std::env::var("KADRAJ_SURE").map_or(24_000, |v| v.parse().unwrap())) {
+            let t = Instant::now();
+            if let Some((i, d)) = next.filter(|n| drive && begin.elapsed() > ms(4000 + n.0 as u64 * 2600)) {
+                let _ = m.turn((home.0 + d.0, home.1 + d.1));
+                println!("G {i} {}", begin.elapsed().as_millis());
+                next = plan.next();
+            }
+            if let Ok(p) = m.angle() {
+                out.push((begin.elapsed() - t.elapsed() / 2, p));
+            }
+            thread::sleep(ms(35));
+        }
+        out
+    });
+    let (mut prev, mut last, mut guess) = (None::<motion::Small>, None, (0., 0.));
+    let mut corner = false;
+    while begin.elapsed() < ms(std::env::var("KADRAJ_SURE").map_or(24_000, |v| v.parse().unwrap())) {
+        thread::sleep(ms(3));
+        let (raw, t) = {
+            let s = sh.lock().unwrap();
+            (s.raw.clone(), s.last)
+        };
+        let Some(raw) = raw.filter(|_| last != Some(t)) else {
+            continue;
+        };
+        last = Some(t);
+        let now = motion::Small::new(&raw);
+        let begun = Instant::now();
+        let d = prev.as_ref().and_then(|p| p.shift(&now, guess));
+        guess = d.unwrap_or((0., 0.));
+        println!("V {} {:?} {:?}", (t - begin).as_millis(), d, begun.elapsed().as_micros());
+        prev = Some(now);
+        if !corner {
+            corner = true;
+            let (w, h) = (raw.w * 22 / 100, raw.h * 14 / 100);
+            let y0 = raw.h - h;
+            let mut pgm = format!("P5 {w} {h} 255\n").into_bytes();
+            for y in y0..raw.h {
+                pgm.extend(&raw.data[y * raw.w..y * raw.w + w]);
+            }
+            std::fs::write(std::env::var("KADRAJ_KOSE").unwrap(), pgm).unwrap();
+            println!("boyut {} {}", raw.w, raw.h);
+        }
+    }
+    for (t, p) in poll.join().unwrap() {
+        println!("P {} {} {}", t.as_millis(), p.0, p.1);
+    }
+    sh.lock().unwrap().run = false;
+}

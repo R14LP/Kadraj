@@ -94,36 +94,99 @@ fn picture(w: Point, pose: Point, flip: (bool, bool)) -> Point {
         0.5 - (w.1 - pose.1) * k.1 * GAIN.1,
     )
 }
-/// Keeps the zoomed part of the picture on the person while the camera turns below it. It works
-/// in camera angles: following the picture position instead would move twice, first with the
-/// zoom and then with the motor, and come back afterwards.
-#[derive(Debug, Default)]
+/// How fast the scene can move in the picture around a moment, from the reported angles, in
+/// picture sizes per second: lowest, highest and average. The reports are late and uneven, so
+/// this is only a range.
+pub fn drift(list: &VecDeque<(Instant, Point)>, t: Instant, flip: (bool, bool)) -> Option<[Point; 3]> {
+    let k = signs(flip);
+    let (mut lo, mut hi) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
+    let (mut sum, mut n) = ((0., 0.), 0.);
+    let first = list.front()?.0;
+    for back in [350, 250, 150, 50] {
+        let Some(from) = t.checked_sub(ms(back)).filter(|f| *f >= first) else {
+            continue;
+        };
+        let (a, b) = (pose_at(list, from)?, pose_at(list, from + ms(200))?);
+        // The picture moves against the camera.
+        let v = (
+            (a.0 - b.0) / 0.2 * k.0 * GAIN.0,
+            (b.1 - a.1) / 0.2 * k.1 * GAIN.1,
+        );
+        lo = (lo.0.min(v.0), lo.1.min(v.1));
+        hi = (hi.0.max(v.0), hi.1.max(v.1));
+        sum = (sum.0 + v.0, sum.1 + v.1);
+        n += 1.;
+    }
+    (n > 0.).then(|| [lo, hi, (sum.0 / n, sum.1 / n)])
+}
+/// Keeps the zoomed part of the picture on the person while the camera turns below it. All
+/// positions are kept relative to the scene: when the scene moves by some pixels from one frame
+/// to the next, the visible part moves with exactly that frame.
+#[derive(Default)]
 pub struct Crop {
+    small: Option<motion::Small>,
+    guess: Point,
+    /// How far the scene has moved in the picture so far, for each recent frame.
+    moved: Point,
+    log: VecDeque<(Instant, Point)>,
     at: Option<Point>,
+    person: Option<(Instant, Point)>,
 }
 impl Crop {
-    /// `pose` is the angle at which this picture was taken, `k` the share of the way to go.
-    pub fn step(
-        &mut self,
-        center: Point,
-        pose: Point,
-        aim: Option<Aim>,
-        flip: (bool, bool),
-        zoom: f32,
-        k: f32,
-    ) -> Point {
-        let at = self.at.get_or_insert(place(center, pose, flip));
-        // While searching, the center of the camera is the best place to look.
-        let to = aim.filter(|a| !a.search).map_or(pose, |a| a.at);
+    /// A new frame that arrived at `t`. `range` is the possible speed of the scene.
+    pub fn frame(&mut self, now: motion::Small, t: Instant, range: Option<[Point; 3]>) {
+        let dt = self.log.back().map_or(0., |l| age(t, l.0)).min(0.3);
+        let fast = |v: f32| v.abs() > 0.02;
+        let still = range.is_some_and(|r| !r.iter().any(|v| fast(v.0) || fast(v.1)));
+        let mean = range.map_or((0., 0.), |[_, _, m]| (m.0 * dt, m.1 * dt));
+        let step = if still {
+            (0., 0.)
+        } else {
+            let seen = self.small.as_ref().and_then(|p| p.shift(&now, self.guess));
+            // A dark wall or a person right in front of the camera can fool the comparison.
+            let fits = |v: f32, a: f32, b: f32| v > a * dt - 0.01 && v < b * dt + 0.01;
+            seen.filter(|s| {
+                range.is_none_or(|[a, b, _]| fits(s.0, a.0, b.0) && fits(s.1, a.1, b.1))
+            })
+            .unwrap_or(mean)
+        };
+        self.guess = step;
+        self.moved = (self.moved.0 + step.0, self.moved.1 + step.1);
+        self.small = Some(now);
+        self.log.push_back((t, self.moved));
+        while self.log.len() > 60 {
+            self.log.pop_front();
+        }
+    }
+    /// The center of the visible part. `sight` is the last detection, `walk` the speed of the
+    /// person in picture widths per second, `k` the share of the way to go in this step.
+    pub fn step(&mut self, center: Point, sight: Option<(Instant, Point)>, walk: f32, zoom: f32, k: f32) -> Point {
+        let m = self.moved;
+        let now = self.log.back().map(|l| l.0);
+        if let Some((t, p)) = sight.filter(|s| self.person.is_none_or(|o| o.0 != s.0)) {
+            let then = self.log.iter().rev().find(|l| l.0 <= t).map_or(m, |l| l.1);
+            self.person = Some((t, (p.0 - then.0, p.1 - then.1)));
+        }
+        let at = self.at.get_or_insert((center.0 - m.0, center.1 - m.1));
+        let gone = |t: Instant| now.map_or(0., |n| age(n, t));
+        let to = match self.person {
+            Some((t, p)) if gone(t) < 1.5 => (p.0 + walk * gone(t).min(0.5), p.1),
+            // While searching, the center of the camera is the best place to look.
+            _ => (0.5 - m.0, 0.5 - m.1),
+        };
         // Small detection errors must not shake a strongly zoomed picture.
         let soft = |d: f32, gap: f32| d - d.clamp(-gap, gap);
-        at.0 += soft(to.0 - at.0, 0.03 / zoom / GAIN.0) * k;
-        at.1 += soft(to.1 - at.1, 0.04 / zoom / GAIN.1) * k;
-        picture(*at, pose, flip)
+        at.0 += soft(to.0 - at.0, 0.05 / zoom) * k;
+        at.1 += soft(to.1 - at.1, 0.06 / zoom) * k;
+        (at.0 + m.0, at.1 + m.1)
     }
     pub fn reset(&mut self) {
-        self.at = None;
+        *self = Self::default();
     }
+}
+/// A speed in pan units as a speed in the picture.
+pub fn across(v: f32, flip: (bool, bool)) -> f32 {
+    v * signs(flip).0 * GAIN.0
 }
 #[derive(Debug, Default)]
 pub struct Follow {
@@ -477,38 +540,89 @@ mod sim {
         assert!(starts(&log) <= 9, "{}", starts(&log));
         assert!(log.iter().skip(300).all(|l| (l.1 - 0.5).abs() < 0.25));
     }
-    #[test]
-    fn zoomed_picture_stays_on_the_person_while_the_camera_turns() {
+    /// A photo-like scene seen by a turning camera whose angle reports are late and uneven.
+    fn zoomed(dark: bool, old_way: bool) -> (f32, f32, f32) {
         let t0 = Instant::now();
         let at = |t: f32| t0 + Duration::from_secs_f32(t);
-        let (flip, zoom, person) = ((false, false), 3., (0.15, 0.05));
-        let (mut c, mut center, mut pose) = (Crop::default(), (0.5, 0.5), (0f32, 0f32));
-        let aim = Aim {
-            at: person,
-            speed: (0., 0.),
-            active: [true; 2],
-            search: false,
+        let (flip, zoom) = ((false, false), 4f32);
+        let person = 0.13f32; // pan units to the left of the first view
+        let pan = |t: f32| ((t - 1.) * PACE.0).clamp(0., person);
+        let hash = |x: i32, y: i32| {
+            let v = (x.wrapping_mul(374761393) ^ y.wrapping_mul(668265263)) as u32;
+            (v ^ (v >> 13)).wrapping_mul(1274126177) >> 24
         };
-        let (mut d, mut goal, mut back) = (Drive::default(), None, 0f32);
-        let mut closest = 9f32;
-        for n in 0..300 {
-            if let Order::Go(g) = d.step(at(n as f32 * 0.016), pose, Some(aim)) {
-                goal = Some(g);
+        let photo = |t: f32| {
+            let (w, h) = (288usize, 162usize);
+            let off = pan(t) * GAIN.0 * w as f32;
+            let mut data = vec![128u8; w * h * 3 / 2];
+            for y in 0..h {
+                for x in 0..w {
+                    let (u, v) = ((x as f32 - off + 900.) / 9., y as f32 / 9.);
+                    let (i, j, a, b) = (u as i32, v as i32, u.fract(), v.fract());
+                    let p = |i, j| hash(i, j) as f32;
+                    let top = p(i, j) * (1. - a) + p(i + 1, j) * a;
+                    let low = p(i, j + 1) * (1. - a) + p(i + 1, j + 1) * a;
+                    let g = top * (1. - b) + low * b;
+                    data[y * w + x] = if dark { 30 } else { 40 + (g * 0.5) as u8 };
+                }
             }
-            if let Some(g) = goal {
-                pose.0 += (g.0 - pose.0).clamp(-0.0035, 0.0035);
-                pose.1 += (g.1 - pose.1).clamp(-0.011, 0.011);
+            motion::Small::new(&video::Pic::new(w, h, data))
+        };
+        let seen = |t: f32| 0.5 - (person - pan(t)) * GAIN.0;
+        let mut poses = VecDeque::new();
+        let (mut c, mut center) = (Crop::default(), (0.5, 0.5));
+        let mut sight = None;
+        let mut views = Vec::new();
+        let mut former = 0.5;
+        for n in 0..240 {
+            let t = n as f32 / 60.;
+            if n % 5 == 0 {
+                // Every second report repeats the old value, as the real camera does.
+                let old = poses.back().map_or((0., 0.), |p: &(Instant, Point)| p.1);
+                let new = if n % 10 == 0 { (pan(t - 0.03), 0.) } else { old };
+                poses.push_back((at(t), new));
             }
-            center = c.step(center, pose, Some(aim), flip, zoom, 0.11);
-            let p = picture(person, pose, flip);
-            // Distance from the middle of the visible part, in visible widths.
-            let off = (p.0 - center.0).abs().max((p.1 - center.1).abs()) * zoom;
-            back = back.max(off - closest);
-            closest = closest.min(off);
+            if n % 4 == 0 {
+                let range = drift(&poses, at(t) - VIDEO_LAG, flip);
+                c.frame(photo((t - 0.13).max(0.)), at(t), range);
+            }
+            if n % 8 == 4 && n > 20 {
+                // Found in the picture that arrived 200 ms ago, with a small error.
+                let shot = ((n - 12) / 4 * 4) as f32 / 60.;
+                let error = ((n * 7919) % 100) as f32 / 100. - 0.5;
+                sight = Some((at(shot), (seen((shot - 0.13).max(0.)) + error * 0.012, 0.5)));
+            }
+            center = c.step(center, sight, 0., zoom, 0.11);
+            if old_way {
+                // The former method: follow the reported angle of the person.
+                let pose = pose_at(&poses, at((n / 4 * 4) as f32 / 60.) - VIDEO_LAG).unwrap();
+                let p = picture((person, 0.), pose, flip);
+                former += (p.0 - former) * 0.26;
+                center.0 = former;
+            }
+            let shown = (n / 4 * 4) as f32 / 60.;
+            // Where the person appears in the zoomed picture, in its widths.
+            views.push((seen((shown - 0.13).max(0.)) - center.0) * zoom);
         }
-        assert!(closest < 0.05, "{closest}");
-        assert!(back < 0.01, "the picture moved away from the person again: {back}");
-        assert!((center.0 - 0.5).abs() < 0.03, "{center:?}");
+        let turn = &views[75..150];
+        let shake = turn.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0., f32::max);
+        let far = turn.iter().map(|v| v.abs()).fold(0., f32::max);
+        (shake, far, views.last().unwrap().abs())
+    }
+    #[test]
+    fn zoomed_picture_does_not_shake_while_the_camera_turns() {
+        let (shake, far, end) = zoomed(false, false);
+        eprintln!("zoom kilidi: titreme {shake:.3} en uzak {far:.3} son {end:.3}");
+        assert!(shake < 0.02, "{shake}");
+        assert!(far < 0.12 && end < 0.08, "{far} {end}");
+        let (old, ..) = zoomed(false, true);
+        eprintln!("zoom kilidi eski yontem: titreme {old:.3}");
+        assert!(old > shake * 5., "{old}");
+        // In the dark there is nothing to compare, but also nothing whose shaking could be seen.
+        // The person must still stay in view.
+        let (shake, far, end) = zoomed(true, false);
+        eprintln!("zoom kilidi karanlik: titreme {shake:.3} en uzak {far:.3} son {end:.3}");
+        assert!(shake < 0.1 && far < 0.35 && end < 0.1, "{shake} {far} {end}");
     }
     #[test]
     fn waits_at_the_chosen_position() {
