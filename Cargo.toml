@@ -20,6 +20,15 @@ tokio={version="1",features=["rt","time","net","macros"]}
 futures="0.3"
 url="2"
 digest_auth="0.3"
+native-tls="0.2"
+p256={version="0.13",default-features=false,features=["arithmetic"]}
+aes="0.8"
+ccm="0.5"
+sha2="0.10"
+hmac="0.12"
+hkdf="0.12"
+pbkdf2="0.12"
+md-5="0.10"
 
 [profile.release]
 strip=true

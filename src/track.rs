@@ -109,7 +109,11 @@ pub fn start(sh: Shared) {
         let mut was = false;
         let mut round = Instant::now();
         loop {
-            let cadence = sh.lock().unwrap().desk.lib.cadence.clamp(90, 500);
+            let cadence = {
+                let s = sh.lock().unwrap();
+                let c = s.desk.lib.cadence.clamp(90, 500);
+                if s.desk.lib.fast { 90 } else { c }
+            };
             // The interval counts from start to start, so detection time is not added to it.
             thread::sleep(ms(cadence).saturating_sub(round.elapsed()).max(ms(10)));
             round = Instant::now();
@@ -164,18 +168,23 @@ pub fn start(sh: Shared) {
                 continue;
             };
             s.target = point;
+            if point.is_some() {
+                s.desk.used = Some(Instant::now());
+            }
             if s.following() {
                 if let (Some(at), Some((t, pose, flip))) = (point, angle) {
                     follow.saw(t, at, pose, flip);
                 }
                 if let Some(&(_, pose)) = s.pose.back() {
                     let limit = s.desk.lib.threshold.clamp(0.06, 0.35);
-                    s.aim = follow.aim(Instant::now(), pose, limit);
-                    let (aim, pace, late) =
-                        (s.aim, s.pace, angle.map(|a| a.0.elapsed().as_millis()));
+                    let limit = if s.desk.lib.fast { limit.min(0.1) } else { limit };
+                    let rest = s.rest();
+                    s.aim = follow.aim(Instant::now(), pose, limit, rest);
+                    let (aim, goal, late) =
+                        (s.aim, s.goal, angle.map(|a| a.0.elapsed().as_millis()));
                     drop(s);
                     if trace {
-                        log("takip-kayit", 2_000_000, &format!("goruldu={point:?} beklenen={prev:?} aci={pose:?} hedef={aim:?} motor={pace:?} gecikme={late:?} {follow:?}"));
+                        log("takip-kayit", 2_000_000, &format!("goruldu={point:?} beklenen={prev:?} aci={pose:?} hedef={aim:?} motor={goal:?} gecikme={late:?} {follow:?}"));
                     }
                 }
                 continue;

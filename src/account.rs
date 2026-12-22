@@ -8,6 +8,9 @@ const NAME: &str = "hesap.dat";
 pub struct Account {
     pub user: String,
     pub pass: String,
+    /// The TP-Link password for the camera settings. Empty if it was not entered.
+    #[serde(default)]
+    pub cloud: String,
 }
 fn crypt(data: &[u8], lock: bool) -> Option<Vec<u8>> {
     let input = CRYPT_INTEGER_BLOB {
@@ -58,6 +61,7 @@ fn account_is_encrypted() {
     let a = Account {
         user: "kamera".into(),
         pass: "gizli şifre".into(),
+        cloud: "bulut".into(),
     };
     let mut v = a.seal().unwrap();
     assert!(!v.windows(6).any(|w| w == b"kamera" || w == b"gizli "));

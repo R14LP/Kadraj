@@ -1,6 +1,6 @@
 use super::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-pub const N: usize = 24;
+pub const N: usize = 25;
 pub const LABELS: [&str; N] = [
     "Sol",
     "Sağ",
@@ -26,6 +26,7 @@ pub const LABELS: [&str; N] = [
     "Video kayıt",
     "Ortala",
     "Aynala",
+    "Bekleme konumu",
 ];
 pub const PRESETS: [f32; 4] = [1., 2., 5., 10.];
 #[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -194,6 +195,7 @@ pub fn act(s: &mut State, i: usize) {
             s.desk.lib.look.mirror = !s.desk.lib.look.mirror;
             s.manual();
         }
+        24 => s.go_home(),
         _ => {}
     }
 }

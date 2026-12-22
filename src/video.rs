@@ -432,6 +432,7 @@ fn render(shared: Shared, ctx: egui::Context, frames: std::sync::mpsc::Receiver<
     let mut camera = None;
     let mut lens = Lens::default();
     let mut center = (0.5f32, 0.5f32);
+    let mut lock = follow::Crop::default();
     let mut tick = Instant::now();
     let mut previous: Option<Pic> = None;
     let mut cropped = vec![0; SIZE];
@@ -459,6 +460,8 @@ fn render(shared: Shared, ctx: egui::Context, frames: std::sync::mpsc::Receiver<
             record,
             hide,
             private,
+            quick,
+            angle,
         ) = {
             let mut s = shared.lock().unwrap();
             if !s.run {
@@ -504,6 +507,11 @@ fn render(shared: Shared, ctx: egui::Context, frames: std::sync::mpsc::Receiver<
                 s.desk.record,
                 s.desk.preview_off,
                 private,
+                (s.mode != 0).then_some(if s.desk.lib.fast { 12. } else { 7. }),
+                s.following()
+                    .then(|| follow::pose_at(&s.pose, s.last - follow::VIDEO_LAG))
+                    .flatten()
+                    .map(|p| (p, s.aim, (s.desk.lib.flip_x, s.desk.lib.flip_y))),
             )
         };
         let dt = tick.elapsed().as_secs_f32().min(0.08);
@@ -516,15 +524,25 @@ fn render(shared: Shared, ctx: egui::Context, frames: std::sync::mpsc::Receiver<
             lens.step(goal, dt * speed)
         };
         let old = center;
-        let follow = |x: f32, d: f32| {
+        // The angle lock is smooth already. Only the noise of the angle is filtered.
+        let pace = if angle.is_some() { 18. } else { quick.unwrap_or(6. * speed) };
+        let glide = |x: f32, d: f32| {
             if snap || !tracking || (x - d).abs() < 0.0001 {
                 d
             } else {
-                x + (d - x) * (1. - (-6. * dt * speed).exp())
+                // Tracking has its own pace. A slow zoom must not make it late.
+                x + (d - x) * (1. - (-pace * dt).exp())
             }
         };
+        let target = if let Some((pose, aim, flip)) = angle {
+            let k = 1. - (-quick.unwrap_or(7.) * dt).exp();
+            lock.step(center, pose, aim, flip, zoom, k)
+        } else {
+            lock.reset();
+            target
+        };
         let dest = bounds(target, zoom);
-        center = bounds((follow(center.0, dest.0), follow(center.1, dest.1)), zoom);
+        center = bounds((glide(center.0, dest.0), glide(center.1, dest.1)), zoom);
         let changed = previous.as_ref().is_none_or(|p| !p.same(&data)) || look != prev_look;
         if !changed
             && zoom == old_zoom

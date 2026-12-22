@@ -83,6 +83,12 @@ pub struct Slot {
     pub name: String,
     pub shot: Option<Shot>,
 }
+/// A saved camera angle.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Spot {
+    pub name: String,
+    pub at: Point,
+}
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Library {
@@ -100,6 +106,14 @@ pub struct Library {
     pub delay: u64,
     pub flip_x: bool,
     pub flip_y: bool,
+    pub spots: Vec<Spot>,
+    /// The spot where the camera waits, and after how many idle seconds it goes there.
+    pub home: Option<usize>,
+    pub idle: u64,
+    pub home_exit: bool,
+    pub fast: bool,
+    /// The date and time that the camera writes into the picture.
+    pub clock: bool,
 }
 impl Default for Library {
     fn default() -> Self {
@@ -118,6 +132,12 @@ impl Default for Library {
             delay: 0,
             flip_x: false,
             flip_y: false,
+            spots: Vec::new(),
+            home: None,
+            idle: 0,
+            home_exit: false,
+            fast: false,
+            clock: false,
         }
     }
 }
@@ -144,12 +164,21 @@ pub struct Desk {
     pub stop: bool,
     pub preview_off: bool,
     pub output: Option<Arc<Vec<u8>>>,
+    /// A camera angle to turn to, and a name under which the current one is saved.
+    pub go: Option<Point>,
+    pub add: Option<String>,
+    /// The last time somebody used the camera.
+    pub used: Option<Instant>,
+    /// True until the motor thread has ended.
+    pub motor_live: bool,
+    pub cam: tapo::Cam,
 }
 impl State {
     pub fn notify(&mut self, t: impl Into<String>) {
         self.desk.toast = Some((Instant::now(), t.into()));
     }
     pub fn manual(&mut self) {
+        self.desk.used = Some(Instant::now());
         self.desk.active = None;
         self.desk.tour = None;
         self.desk.ease = false;
@@ -167,6 +196,26 @@ impl State {
     /// True while the motor follows in fixed steps because the camera angle is unknown.
     pub fn stepped(&self) -> bool {
         self.mode != 0 && self.motor && !self.precise
+    }
+    pub fn home(&self) -> Option<Point> {
+        let l = &self.desk.lib;
+        Some(l.spots.get(l.home?)?.at)
+    }
+    /// The waiting position and the idle seconds before the camera goes there by itself.
+    pub fn rest(&self) -> Option<(Point, f32)> {
+        let idle = self.desk.lib.idle;
+        self.home().filter(|_| idle > 0).map(|p| (p, idle.max(15) as f32))
+    }
+    pub fn visit(&mut self, at: Point) {
+        self.manual();
+        self.stop_follow();
+        self.desk.go = Some(at);
+    }
+    pub fn go_home(&mut self) {
+        match self.home() {
+            Some(at) => self.visit(at),
+            None => self.notify("Önce bir bekleme konumu seç"),
+        }
     }
     pub fn stop_follow(&mut self) {
         self.mode = 0;

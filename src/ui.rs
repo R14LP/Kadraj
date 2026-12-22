@@ -135,6 +135,10 @@ pub struct App {
     keys: Arc<Mutex<Controls>>,
     user: String,
     pass: String,
+    cloud: String,
+    /// The text field that is still being typed.
+    draft: String,
+    spot: String,
     /// The account in the encrypted file.
     saved: Option<account::Account>,
     shared: Shared,
@@ -152,6 +156,8 @@ pub struct App {
     armed: bool,
     notice: String,
     release: bool,
+    /// Start the settings connection after this frame, when the state is free again.
+    enable: bool,
 }
 impl App {
     pub fn with_gl(cc: &eframe::CreationContext<'_>) -> Self {
@@ -165,6 +171,7 @@ impl App {
         if let Some(a) = account::Account::load() {
             app.user = a.user.clone();
             app.pass = a.pass.clone();
+            app.cloud = a.cloud.clone();
             app.saved = Some(a);
             app.connect(&cc.egui_ctx, false);
         }
@@ -254,6 +261,7 @@ impl App {
             run: true,
             desk: studio::Desk {
                 lib: self.cfg.lib.clone(),
+                used: Some(Instant::now()),
                 ..Default::default()
             },
             message: "Görüntü bekleniyor…".into(),
@@ -271,6 +279,9 @@ impl App {
         video::start(c.clone(), self.shared.clone(), ctx.clone());
         if !demo {
             ptz::start(c, self.shared.clone());
+            if !self.cloud.is_empty() {
+                tapo::start(ip, self.cloud.clone(), self.shared.clone());
+            }
             track::start(self.shared.clone());
         }
         shortcuts(self.shared.clone(), self.keys.clone(), demo);
@@ -386,6 +397,18 @@ impl App {
                         self.saved = None;
                         self.user.clear();
                         self.pass.clear();
+                        self.cloud.clear();
+                    }
+                    let ip = self.cfg.ip.trim().parse::<Ipv4Addr>().ok();
+                    if let Some(ip) = ip.filter(|i| i.is_private() && !self.cloud.is_empty()) {
+                        if ui
+                            .button("Kapalı kamerayı aç")
+                            .on_hover_text("Kamera kapalıyken görüntü gelmez.")
+                            .clicked()
+                        {
+                            self.error.clear();
+                            tapo::wake(ip, self.cloud.clone(), self.shared.clone(), ui.ctx().clone());
+                        }
                     }
                     let s = self.shared.lock().unwrap();
                     let msg = if self.error.is_empty() {
@@ -714,7 +737,9 @@ impl App {
                 ui.horizontal(|ui| {
                     status(
                         ui,
-                        if s.lost {
+                        if s.desk.cam.off {
+                            "Kamera kapalı"
+                        } else if s.lost {
                             "Yeniden bağlanıyor"
                         } else if s.desk.privacy {
                             "Siyah ekran"
@@ -727,7 +752,7 @@ impl App {
                         } else {
                             "Bağlanıyor"
                         },
-                        live && !s.lost,
+                        live && !s.lost && !s.desk.cam.off,
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let (w, h) = frame.as_ref().map_or((W, H), |p| (p.w, p.h));
@@ -859,13 +884,19 @@ impl App {
                                             s.manual();
                                             s.mode = i as u8;
                                             s.pan = (0.5, 0.5);
+                                            s.desk.ease = true;
                                             s.target = None;
                                             s.command = None;
                                             s.ai_error = false;
                                         }
                                     }
                                 });
-                                ui.checkbox(&mut s.motor, "Motorla takip");
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut s.motor, "Motorla takip");
+                                    ui.checkbox(&mut s.desk.lib.fast, "Hızlı takip").on_hover_text(
+                                        "Daha sık bakar ve daha erken döner. Motor daha çok çalışır, işlemci yükü artar.",
+                                    );
+                                });
                             });
                             if s.stepped() && live {
                                 ui.small("Kamera açısı okunamıyor. Adımlı takip kullanılıyor, yeniden denenecek.");
@@ -888,6 +919,10 @@ impl App {
                                 }
                             }
                         });
+                        if !self.demo {
+                            card(ui, 12, |ui| spots(ui, &mut s, &mut self.spot, live));
+                            card(ui, 12, |ui| self.camera(ui, &mut s));
+                        }
                         card(ui, 12, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(text("Zoom hızı", 15., TEXT));
@@ -955,6 +990,46 @@ impl App {
                 }
             });
         });
+    }
+    /// Settings inside the camera.
+    fn camera(&mut self, ui: &mut Ui, s: &mut State) {
+        heading(ui, "Kamera ayarları");
+        ui.checkbox(&mut s.desk.lib.clock, "Görüntüde tarih ve saat");
+        let cam = &mut s.desk.cam;
+        if cam.known {
+            if let Some(now) = cam.want_night.or(cam.night) {
+                ui.label(text("Gece modu", 14., SUB));
+                ui.horizontal(|ui| {
+                    for (i, t) in ["Otomatik", "Açık", "Kapalı"].iter().enumerate() {
+                        if btn(ui, t, 78., 32., now == i as u8).clicked() {
+                            cam.want_night = Some(i as u8);
+                        }
+                    }
+                });
+            }
+            let off = cam.want_off.unwrap_or(cam.off);
+            if fill(ui, if off { "Kamerayı aç" } else { "Kamerayı kapat" }, off) {
+                cam.want_off = Some(!off);
+            }
+        } else if !cam.alive {
+            ui.small("Gece modu ve kamerayı kapatma için Tapo uygulamasına girdiğin TP-Link hesabının şifresi gerekir. Şifre ağa gönderilmez, bu bilgisayarda şifreli saklanır.");
+            ui.add(
+                TextEdit::singleline(&mut self.draft)
+                    .password(true)
+                    .hint_text("TP-Link şifresi")
+                    .desired_width(f32::INFINITY)
+                    .margin(Margin::symmetric(12, 8)),
+            );
+            ui.add_enabled_ui(!self.draft.is_empty(), |ui| {
+                if fill(ui, "Etkinleştir", false) {
+                    self.cloud = std::mem::take(&mut self.draft);
+                    self.enable = true;
+                }
+            });
+        }
+        if !s.desk.cam.msg.is_empty() {
+            ui.small(&s.desk.cam.msg);
+        }
     }
     fn bindings(&mut self, ctx: &Context) {
         let old = self.cfg.binds;
@@ -1035,6 +1110,75 @@ impl App {
     }
 }
 
+/// The list of saved camera angles.
+fn spots(ui: &mut Ui, s: &mut State, name: &mut String, live: bool) {
+    ui.horizontal(|ui| {
+        heading(ui, "Konumlar");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let home = s.home().is_some();
+            ui.add_enabled_ui(live && home && !s.desk.privacy, |ui| {
+                if btn(ui, "Beklemeye dön", 122., 28., false).clicked() {
+                    s.go_home();
+                }
+            });
+        });
+    });
+    let (mut go, mut gone) = (None, None);
+    let lib = &mut s.desk.lib;
+    for (i, spot) in lib.spots.iter().enumerate() {
+        ui.horizontal(|ui| {
+            let home = lib.home == Some(i);
+            let label: String = spot.name.chars().take(18).collect();
+            if btn(ui, &label, 138., 30., false).on_hover_text("Bu konuma git").clicked() {
+                go = Some(spot.at);
+            }
+            if btn(ui, "Bekle", 58., 30., home)
+                .on_hover_text("Kamera boşta kalınca burada bekler")
+                .clicked()
+            {
+                lib.home = (!home).then_some(i);
+            }
+            if btn(ui, "×", 30., 30., false).on_hover_text("Konumu sil").clicked() {
+                gone = Some(i);
+            }
+        });
+    }
+    if let Some(i) = gone {
+        lib.spots.remove(i);
+        lib.home = lib.home.filter(|&h| h != i).map(|h| h - (h > i) as usize);
+    }
+    ui.add_enabled_ui(live && s.precise, |ui| {
+        ui.horizontal(|ui| {
+            ui.add(
+                TextEdit::singleline(name)
+                    .char_limit(18)
+                    .hint_text("Konum adı")
+                    .desired_width(138.)
+                    .margin(Margin::symmetric(8, 6)),
+            );
+            if btn(ui, "Burayı ekle", 96., 30., false).clicked() {
+                s.desk.add = Some(std::mem::take(name));
+            }
+        });
+    });
+    if s.home().is_some() {
+        ui.label(text("Kullanılmayınca dönme süresi", 14., SUB));
+        ui.horizontal(|ui| {
+            for (v, t) in [(0, "Kapalı"), (60, "1 dk"), (300, "5 dk"), (900, "15 dk")] {
+                if btn(ui, t, 58., 28., s.desk.lib.idle == v).clicked() {
+                    s.desk.lib.idle = v;
+                    s.desk.used = Some(Instant::now());
+                }
+            }
+        });
+        ui.checkbox(&mut s.desk.lib.home_exit, "Bağlantı kapanınca da dön");
+    }
+    if let Some(at) = go {
+        if !s.desk.privacy && s.desk.frozen.is_none() {
+            s.visit(at);
+        }
+    }
+}
 fn action_bar(ui: &mut Ui, s: &mut State) {
     let w = (ui.available_width() - 24.) / 4.;
     ui.horizontal(|ui| {
@@ -1136,7 +1280,11 @@ fn overlay(ui: &Ui, r: Rect, s: &State) {
         p.text(
             bar.center(),
             Align2::CENTER_CENTER,
-            "Bağlantı koptu. Yeniden bağlanılıyor…",
+            if s.desk.cam.off {
+                "Kamera kapalı. Kamera ayarlarından açabilirsin."
+            } else {
+                "Bağlantı koptu. Yeniden bağlanılıyor…"
+            },
             FontId::proportional(14.),
             ALERT,
         );
@@ -1349,9 +1497,18 @@ impl eframe::App for App {
             }
             // A picture proves that the camera accepted the account.
             if !self.demo && s.frame.is_some() {
+                // The TP-Link password is kept once the camera accepted it.
+                let old = self.saved.as_ref().map(|a| a.cloud.clone());
                 let a = account::Account {
                     user: self.user.trim().into(),
                     pass: self.pass.clone(),
+                    cloud: if s.desk.cam.known {
+                        self.cloud.clone()
+                    } else if s.desk.cam.rejected {
+                        String::new()
+                    } else {
+                        old.unwrap_or_default()
+                    },
                 };
                 if self.saved.as_ref() != Some(&a) {
                     if !a.save() {
@@ -1366,6 +1523,11 @@ impl eframe::App for App {
                 .is_some_and(|(t, _)| t.elapsed() > ms(3000))
             {
                 s.desk.toast = None;
+            }
+        }
+        if std::mem::take(&mut self.enable) && run {
+            if let Ok(ip) = self.cfg.ip.trim().parse() {
+                tapo::start(ip, self.cloud.clone(), self.shared.clone());
             }
         }
         if self.dirty.is_some_and(|t| t.elapsed() > ms(380)) {
@@ -1499,10 +1661,13 @@ impl Drop for App {
             self.shared.lock().unwrap().run = false;
         }
         // FFmpeg may still have to start and finish the file.
-        for _ in 0..240 {
-            if self.shared.lock().unwrap().desk.started.is_none() {
+        for i in 0..240 {
+            let s = self.shared.lock().unwrap();
+            // The motor gets a moment to turn to the waiting position.
+            if s.desk.started.is_none() && (!s.desk.motor_live || i > 80) {
                 break;
             }
+            drop(s);
             thread::sleep(ms(25));
         }
     }

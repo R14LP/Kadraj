@@ -13,6 +13,7 @@ fn icon() -> egui::IconData {
 mod obs;
 mod preview;
 mod ptz;
+mod tapo;
 mod track;
 mod video;
 use eframe::egui;
@@ -87,8 +88,8 @@ struct State {
     /// Recent camera angles and where tracking wants to look.
     pose: VecDeque<(Instant, Point)>,
     aim: Option<follow::Aim>,
-    /// The motor speed that tracking uses now.
-    pace: Point,
+    /// The angle to which tracking turns now.
+    goal: Option<Point>,
     cast: bool,
     obs_error: bool,
     ai_error: bool,
@@ -118,7 +119,7 @@ impl Default for State {
             precise: false,
             pose: VecDeque::new(),
             aim: None,
-            pace: (0., 0.),
+            goal: None,
             cast: false,
             obs_error: false,
             ai_error: false,

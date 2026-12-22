@@ -241,6 +241,7 @@ fn clock(xml: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 }
 struct Link {
     path: String,
+    media: String,
     token: String,
     skew: i64,
 }
@@ -295,6 +296,7 @@ fn discover(c: &Camera) -> Result<Link> {
         .context("profile")?;
     Ok(Link {
         path: path("PTZ", "/onvif/ptz_service"),
+        media: path("Media", "/onvif/media_service"),
         token: escape(token),
         skew,
     })
@@ -314,6 +316,8 @@ struct Motor {
     link: Option<Link>,
     form: usize,
     stop: usize,
+    /// The target of the last arrow press. The next press continues from there.
+    target: Option<(Instant, Point)>,
 }
 impl Motor {
     fn allowed(&self) -> bool {
@@ -402,13 +406,89 @@ impl Motor {
         let axis = |n| -> Result<f32> { Ok(p.attribute(n).context("Konum yok")?.trim().parse()?) };
         Ok((axis("x")?, axis("y")?))
     }
+    /// Turns to an angle. The camera starts and brakes the motor itself, which is quiet. A speed
+    /// value must not be added: with one, a C211 crawls.
+    fn turn(&mut self, (x, y): Point) -> Result<()> {
+        let (x, y) = (x.clamp(-1., 1.), y.clamp(-1., 1.));
+        let body =
+            format!(r#"<t:Position><tt:PanTilt x="{x:.4}" y="{y:.4}"/></t:Position>"#);
+        self.send("AbsoluteMove", &body).map(|_| ())
+    }
+    /// One arrow press by angle: a small step, or on to the end while the arrow is held.
+    fn steer(&mut self, dir: Point, to: Point, step: u64) -> Result<()> {
+        let here = self.angle()?;
+        let from = self.target.filter(|t| t.0.elapsed() < ms(700));
+        let from = from.map_or(here, |t| t.1);
+        // Positions grow to the left while the arrows count to the right.
+        let way = (-to.0.signum() * to.0.abs().ceil(), to.1.signum() * to.1.abs().ceil());
+        let k = step as f32 / 1000.;
+        let goal = (
+            (from.0 + way.0 * follow::PACE.0 * k).clamp(-1., 1.),
+            (from.1 + way.1 * follow::PACE.1 * k).clamp(-1., 1.),
+        );
+        self.turn(goal)?;
+        self.target = Some((Instant::now(), goal));
+        let begin = Instant::now();
+        let mut far = false;
+        while self.allowed() {
+            let (next, held) = {
+                let s = self.sh.lock().unwrap();
+                let held = s.hold.is_some_and(|(d, t)| d == dir && t.elapsed() < ms(160));
+                (s.command.is_some(), held)
+            };
+            if next || !held {
+                break;
+            }
+            if !far && begin.elapsed() > ms(320) {
+                far = true;
+                self.target = None;
+                let end = |w: f32, now: f32| if w == 0. { now } else { w };
+                self.turn((end(way.0, goal.0), end(way.1, goal.1)))?;
+            }
+            thread::sleep(ms(10));
+        }
+        if far || !self.allowed() {
+            self.target = None;
+            return self.halt();
+        }
+        Ok(())
+    }
+    /// Shows or removes the date and time that the camera writes into the picture.
+    fn clock(&mut self, show: bool) -> Result<()> {
+        let l = self.link.as_ref().context("ONVIF yanıt vermedi")?;
+        let ask = |action: &str, body: &str| {
+            call(&self.c, Some(l.skew), &l.media, "ver10/media", action, body)
+        };
+        let list = ask("GetOSDs", "")?;
+        let doc = Document::parse(list.trim())?;
+        let found: Vec<_> = doc
+            .descendants()
+            .filter(|n| n.tag_name().name() == "OSDs")
+            .filter(|n| n.descendants().any(|t| t.text() == Some("DateAndTime")))
+            .filter_map(|n| n.attribute("token"))
+            .collect();
+        if show && found.is_empty() {
+            ask("CreateOSD", r#"<t:OSD token="timeOSD"><tt:VideoSourceConfigurationToken>vsconf</tt:VideoSourceConfigurationToken><tt:Type>Text</tt:Type><tt:Position><tt:Type>Custom</tt:Type><tt:Pos x="-1" y="1"/></tt:Position><tt:TextString><tt:Type>DateAndTime</tt:Type><tt:DateFormat>yyyy-MM-dd</tt:DateFormat><tt:TimeFormat>HH:mm:ss</tt:TimeFormat></tt:TextString></t:OSD>"#)?;
+        }
+        for token in found.iter().filter(|_| !show) {
+            ask("DeleteOSD", &format!("<t:OSDToken>{}</t:OSDToken>", escape(token)))?;
+        }
+        Ok(())
+    }
     /// One arrow press: moves for `step` and goes on while the same arrow is held.
     fn drive(&mut self, dir: Point, step: u64) -> Result<()> {
-        let (x, y, flip) = {
+        let (x, y, flip, precise) = {
             let s = self.sh.lock().unwrap();
-            (dir.0, dir.1, (s.desk.lib.flip_x, s.desk.lib.flip_y))
+            (dir.0, dir.1, (s.desk.lib.flip_x, s.desk.lib.flip_y), s.precise)
         };
         let to = (if flip.0 { -x } else { x }, if flip.1 { -y } else { y });
+        if precise {
+            match self.steer(dir, to, step) {
+                // Without position moves the timed form below still works.
+                Err(e) if refused(&e) && self.allowed() => {}
+                other => return other,
+            }
+        }
         let mut res = self.go(to, step);
         let begin = Instant::now();
         let mut sent = begin;
@@ -468,7 +548,7 @@ fn positions(xml: &str) -> Result<Vec<(String, String)>> {
         .take(64)
         .collect())
 }
-/// Follows the person with changing motor speeds and records where the camera looks.
+/// Follows the person with position moves and records where the camera looks.
 #[derive(Default)]
 struct Chase {
     drive: follow::Drive,
@@ -488,23 +568,32 @@ impl Chase {
             }
         }
         let last = motor.sh.lock().unwrap().pose.back().copied();
-        let Some((t, pose)) = last else {
+        let Some((_, pose)) = last else {
             return Ok(());
         };
-        let order = self
-            .drive
-            .step(Instant::now(), pose, t.elapsed().as_secs_f32(), aim);
-        motor.sh.lock().unwrap().pace = self.drive.speed();
+        let order = self.drive.step(Instant::now(), pose, aim);
+        motor.sh.lock().unwrap().goal = self.drive.goal;
         match order {
             follow::Order::Keep => Ok(()),
             follow::Order::Stop => motor.halt(),
-            // Ends by itself after a second if the app or the network fails.
-            follow::Order::Move((x, y)) => motor.send("ContinuousMove", &format!(r#"<t:Velocity><tt:PanTilt x="{x}" y="{y}"/></t:Velocity><t:Timeout>PT1S</t:Timeout>"#)).map(|_| ()),
+            // Ends at the target even if the app or the network fails.
+            follow::Order::Go(to) => motor.turn(to),
+        }
+    }
+}
+/// Tells the window when the motor thread is done, so closing the app can wait for it.
+struct Live(Shared);
+impl Drop for Live {
+    fn drop(&mut self) {
+        if let Ok(mut s) = self.0.lock() {
+            s.desk.motor_live = false;
         }
     }
 }
 pub fn start(c: Camera, sh: Shared) {
+    sh.lock().unwrap().desk.motor_live = true;
     thread::spawn(move || {
+        let _live = Live(sh.clone());
         loop {
             thread::sleep(ms(100));
             let s = sh.lock().unwrap();
@@ -529,6 +618,7 @@ pub fn start(c: Camera, sh: Shared) {
             link,
             form: TIMED,
             stop: 0,
+            target: None,
         };
         let mut misses = 0;
         if motor.link.is_some() {
@@ -537,11 +627,21 @@ pub fn start(c: Camera, sh: Shared) {
         }
         let mut chase: Option<Chase> = None;
         let mut probe: Option<Instant> = None;
+        // The camera shows the date unless it was removed.
+        let mut clock = true;
+        let mut parked = None;
         loop {
             thread::sleep(ms(if chase.is_some() { 8 } else { 15 }));
-            let (dir, refresh, goto, stop, step, aim, blind) = {
+            let (dir, refresh, goto, stop, step, aim, blind, go, add, show, used) = {
                 let mut s = sh.lock().unwrap();
                 if !s.run {
+                    let home = s.home().filter(|_| s.desk.lib.home_exit && s.precise);
+                    drop(s);
+                    if let Some(at) = home {
+                        let _ = motor.turn(at);
+                    } else if chase.is_some() {
+                        let _ = motor.halt();
+                    }
                     return;
                 }
                 (
@@ -552,8 +652,32 @@ pub fn start(c: Camera, sh: Shared) {
                     s.desk.lib.step.clamp(60, 600),
                     s.following().then_some(s.aim),
                     s.stepped() && !s.lost && !s.desk.privacy && s.desk.frozen.is_none(),
+                    s.desk.go.take(),
+                    s.desk.add.take(),
+                    s.desk.lib.clock,
+                    s.desk.used,
                 )
             };
+            if show != clock && motor.link.is_some() {
+                clock = show;
+                if motor.clock(show).is_err() {
+                    sh.lock().unwrap().notify("Tarih ve saat yazısı değiştirilemedi");
+                }
+            }
+            if let Some(name) = add {
+                let at = motor.angle();
+                let mut s = sh.lock().unwrap();
+                if let Ok(at) = at {
+                    let name = match name.trim() {
+                        "" => format!("Konum {}", s.desk.lib.spots.len() + 1),
+                        t => t.to_owned(),
+                    };
+                    s.notify(format!("Konum eklendi  ·  {name}"));
+                    s.desk.lib.spots.push(studio::Spot { name, at });
+                } else {
+                    s.notify("Kameranın açısı okunamadı");
+                }
+            }
             if let (None, true) = (aim, chase.is_some()) {
                 // Tracking ended. Do not finish the last turn.
                 chase = None;
@@ -576,6 +700,29 @@ pub fn start(c: Camera, sh: Shared) {
                     c.misses = 0;
                 }
                 continue;
+            }
+            if let (Some(at), false) = (go, stop) {
+                if motor.allowed() && motor.turn(at).is_err() {
+                    sh.lock().unwrap().notify("Konuma gidilemedi");
+                }
+                parked = None;
+                continue;
+            }
+            // Nobody uses the camera: go to the waiting position once.
+            let rest = {
+                let s = sh.lock().unwrap();
+                s.rest().filter(|_| s.precise && !s.lost && parked != Some(used))
+            };
+            if let Some((at, after)) = rest {
+                if used.is_none_or(|t| t.elapsed().as_secs_f32() > after) && motor.allowed() {
+                    parked = Some(used);
+                    let away = motor
+                        .angle()
+                        .is_ok_and(|p| (p.0 - at.0).abs() + (p.1 - at.1).abs() > 0.02);
+                    if away && motor.turn(at).is_ok() {
+                        sh.lock().unwrap().notify("Bekleme konumuna dönülüyor");
+                    }
+                }
             }
             if dir.is_none() && !refresh && goto.is_none() && !stop {
                 // One lost reply must not leave tracking in the coarse mode for the whole session.

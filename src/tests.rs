@@ -92,6 +92,7 @@ fn onvif_loopback() {
         mode: 1,
         ..Default::default()
     }));
+    shared.lock().unwrap().desk.lib.clock = true;
     ptz::start(
         Camera {
             ip: Ipv4Addr::LOCALHOST,
@@ -121,7 +122,7 @@ fn onvif_loopback() {
         (2024, clock, "device_service", first.as_str(), false),
         (2024, caps, "device_service", paths, false),
         (2024, prof, "video", main, false),
-        (2024, "GetStatus", "motor", angle, false),
+        (2024, "GetStatus", "motor", "<r/>", false),
         (2024, timed, "motor", "<r/>", false),
         (2024, pan, "motor", "<r/>", true),
         // The camera restarted with another clock. The app reads it again and repeats the move.
@@ -190,7 +191,7 @@ fn onvif_loopback() {
     assert!(s.ptz.contains("InvalidArgVal"), "{}", s.ptz);
     // A single failure keeps tracking on.
     assert_eq!(s.mode, 1);
-    assert!(s.precise);
+    assert!(!s.precise);
     // A held arrow keeps the motor running until it is released.
     s.command = Some((0.5, 0.));
     s.hold = Some(((0.5, 0.), Instant::now()));
@@ -249,5 +250,148 @@ fn onvif_loopback() {
         write!(sock, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{angle}", angle.len()).unwrap();
     }
     assert!(shared.lock().unwrap().following());
-    shared.lock().unwrap().run = false;
+    // Answers one request after another and returns the first one that is not GetStatus.
+    let next = |limit: u64| -> Option<String> {
+        let begin = Instant::now();
+        while begin.elapsed() < ms(limit) {
+            let Ok((mut sock, _)) = server.accept() else {
+                thread::sleep(ms(3));
+                continue;
+            };
+            sock.set_nonblocking(false).unwrap();
+            let mut buf = [0; 4096];
+            let n = sock.read(&mut buf).unwrap();
+            let req = std::str::from_utf8(&buf[..n]).unwrap().to_owned();
+            assert!(n <= 1360, "{n}");
+            write!(sock, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{angle}", angle.len()).unwrap();
+            if !req.contains("GetStatus") {
+                return Some(req);
+            }
+        }
+        None
+    };
+    // An arrow now asks for an angle: a small step to the right from x 0.25.
+    {
+        let mut s = shared.lock().unwrap();
+        s.stop_follow();
+        s.desk.lib.step = 100;
+        s.command = Some((0.5, 0.));
+    }
+    let req = loop {
+        let r = next(2000).unwrap();
+        if r.contains("AbsoluteMove") {
+            break r;
+        }
+        assert!(r.contains("Stop"), "{r}");
+    };
+    assert!(req.contains(r#"x="0.2280" y="-0.5000""#), "{req}");
+    assert!(next(900).is_none(), "a short press needs no Stop");
+    // Held: on to the end of the range, then Stop on release.
+    {
+        let mut s = shared.lock().unwrap();
+        s.command = Some((0., 0.5));
+        s.hold = Some(((0., 0.5), Instant::now()));
+    }
+    let sh = shared.clone();
+    thread::spawn(move || {
+        for _ in 0..30 {
+            thread::sleep(ms(20));
+            sh.lock().unwrap().hold = Some(((0., 0.5), Instant::now()));
+        }
+        sh.lock().unwrap().hold = None;
+    });
+    assert!(next(2000).unwrap().contains(r#"x="0.2500" y="-0.4300""#));
+    assert!(next(2000).unwrap().contains(r#"x="0.2500" y="1.0000""#));
+    assert!(next(2000).unwrap().contains("</t:Stop>"));
+    // Save the angle, choose it as the waiting position and return there when idle.
+    shared.lock().unwrap().desk.add = Some(" Masa ".into());
+    assert!(next(300).is_none());
+    {
+        let mut s = shared.lock().unwrap();
+        assert_eq!(s.desk.lib.spots[0].name, "Masa");
+        assert_eq!(s.desk.lib.spots[0].at, (0.25, -0.5));
+        s.desk.lib.spots[0].at = (0.6, 0.);
+        s.go_home();
+        assert!(s.desk.go.is_none(), "no waiting position is chosen yet");
+        s.desk.lib.home = Some(0);
+        s.desk.lib.idle = 60;
+        s.desk.used = Some(Instant::now());
+    }
+    assert!(next(300).is_none());
+    shared.lock().unwrap().desk.used = Instant::now().checked_sub(ms(61_000));
+    assert!(next(2000).unwrap().contains(r#"x="0.6000" y="0.0000""#));
+    assert!(next(400).is_none(), "it returns only once");
+    // The date is removed only when asked.
+    shared.lock().unwrap().desk.lib.clock = false;
+    assert!(next(2000).unwrap().contains("GetOSDs"));
+    // Closing the connection also turns to the waiting position.
+    {
+        let mut s = shared.lock().unwrap();
+        s.desk.lib.home_exit = true;
+        s.run = false;
+    }
+    assert!(next(2000).unwrap().contains(r#"x="0.6000" y="0.0000""#));
+    thread::sleep(ms(100));
+    assert!(!shared.lock().unwrap().desk.motor_live);
+}
+
+/// Uses the saved account and address. Run it only while no other program moves the camera.
+#[test]
+#[ignore = "Moves the real camera a little"]
+fn real_camera() {
+    let cfg: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(file("ayarlar.json")).unwrap()).unwrap();
+    let a = account::Account::load().unwrap();
+    let sh = Arc::new(Mutex::new(State {
+        run: true,
+        frame: Some(video::Pic::blank()),
+        ..Default::default()
+    }));
+    let c = Camera {
+        ip: cfg["ip"].as_str().unwrap().parse().unwrap(),
+        user: a.user,
+        pass: a.pass,
+        stream: 1,
+        demo: false,
+    };
+    ptz::start(c, sh.clone());
+    let angle = || {
+        sh.lock().unwrap().desk.add = Some("x".into());
+        for _ in 0..200 {
+            thread::sleep(ms(10));
+            if let Some(p) = sh.lock().unwrap().desk.lib.spots.pop() {
+                return p.at;
+            }
+        }
+        panic!("no angle");
+    };
+    thread::sleep(ms(2500));
+    assert!(sh.lock().unwrap().precise);
+    let home = angle();
+    let press = |i: usize, hold: u64| {
+        let begin = Instant::now();
+        sh.lock().unwrap().command = Some(keys::ARROWS[i]);
+        while begin.elapsed() < ms(hold) {
+            sh.lock().unwrap().hold = Some((keys::ARROWS[i], Instant::now()));
+            thread::sleep(ms(10));
+        }
+        sh.lock().unwrap().hold = None;
+        thread::sleep(ms(900));
+        let p = angle();
+        eprintln!("{} {hold} ms: {:.3} {:.3}", keys::LABELS[i], p.0 - home.0, p.1 - home.1);
+        p
+    };
+    let p = press(1, 80);
+    assert!((home.0 - p.0 - 0.031).abs() < 0.012, "{p:?}");
+    let p = press(0, 80);
+    assert!((home.0 - p.0).abs() < 0.012, "{p:?}");
+    let p = press(0, 900);
+    assert!((0.08..0.3).contains(&(p.0 - home.0)), "{p:?}");
+    sh.lock().unwrap().visit(home);
+    thread::sleep(ms(1800));
+    let p = angle();
+    eprintln!("geri: {:.3} {:.3}", p.0 - home.0, p.1 - home.1);
+    assert!((p.0 - home.0).abs() < 0.012 && (p.1 - home.1).abs() < 0.02);
+    sh.lock().unwrap().run = false;
+    thread::sleep(ms(300));
 }
