@@ -1,4 +1,5 @@
 #![windows_subsystem = "windows"]
+mod account;
 mod keys;
 mod media;
 mod studio;
@@ -37,6 +38,21 @@ fn file(n: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(n)
     } else {
         p
+    }
+}
+/// Adds a line with the time to a log file. A full file is kept once as "-eski".
+fn log(name: &str, limit: u64, line: &str) {
+    use std::io::Write;
+    let path = file(&format!("{name}.txt"));
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > limit) {
+        let _ = std::fs::rename(&path, file(&format!("{name}-eski.txt")));
+    }
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path);
+    if let Ok(mut f) = f {
+        let _ = writeln!(f, "{} {line}", chrono::Local::now().format("%H:%M:%S%.3f"));
     }
 }
 #[derive(Clone)]

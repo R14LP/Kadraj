@@ -37,17 +37,7 @@ fn note(line: &str) {
     if cfg!(test) {
         return;
     }
-    let path = file("motor-kayit.txt");
-    let full = std::fs::metadata(&path).is_ok_and(|m| m.len() > 300_000);
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .append(!full)
-        .truncate(full)
-        .open(path)
-    {
-        let _ = writeln!(f, "{} {line}", chrono::Local::now().format("%H:%M:%S%.3f"));
-    }
+    log("motor-kayit", 300_000, line);
 }
 /// The reason inside a SOAP fault, or the start of the reply if there is none.
 fn reason(status: &str, xml: &str) -> String {
@@ -546,9 +536,10 @@ pub fn start(c: Camera, sh: Shared) {
             sh.lock().unwrap().precise = known;
         }
         let mut chase: Option<Chase> = None;
+        let mut probe: Option<Instant> = None;
         loop {
             thread::sleep(ms(if chase.is_some() { 8 } else { 15 }));
-            let (dir, refresh, goto, stop, step, aim) = {
+            let (dir, refresh, goto, stop, step, aim, blind) = {
                 let mut s = sh.lock().unwrap();
                 if !s.run {
                     return;
@@ -560,6 +551,7 @@ pub fn start(c: Camera, sh: Shared) {
                     std::mem::take(&mut s.desk.stop),
                     s.desk.lib.step.clamp(60, 600),
                     s.following().then_some(s.aim),
+                    s.stepped() && !s.lost && !s.desk.privacy && s.desk.frozen.is_none(),
                 )
             };
             if let (None, true) = (aim, chase.is_some()) {
@@ -578,6 +570,7 @@ pub fn start(c: Camera, sh: Shared) {
                     if c.misses >= 6 {
                         note("Konumla takip çalışmadı. Adımlı takibe geçildi.");
                         sh.lock().unwrap().precise = false;
+                        probe = Some(Instant::now());
                     }
                 } else {
                     c.misses = 0;
@@ -585,6 +578,19 @@ pub fn start(c: Camera, sh: Shared) {
                 continue;
             }
             if dir.is_none() && !refresh && goto.is_none() && !stop {
+                // One lost reply must not leave tracking in the coarse mode for the whole session.
+                if blind && probe.is_none_or(|t| t.elapsed() > ms(15000)) {
+                    probe = Some(Instant::now());
+                    if motor.link.is_none() {
+                        motor.link = discover(&motor.c).ok();
+                    }
+                    if motor.link.is_some() && motor.angle().is_ok() {
+                        note("Konum okunuyor. Konumla takibe geçildi.");
+                        let mut s = sh.lock().unwrap();
+                        s.precise = true;
+                        s.ptz = "ONVIF hazır".into();
+                    }
+                }
                 continue;
             }
             if motor.link.is_none() {

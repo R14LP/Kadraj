@@ -1,4 +1,8 @@
-use std::{fs, path::PathBuf, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 const SIZES: [usize; 7] = [16, 24, 32, 48, 64, 128, 256];
 // logo.rgba holds the logo at every size in SIZES, one after another, as plain RGBA.
 fn lens(n: usize) -> Vec<u8> {
@@ -37,20 +41,28 @@ fn main() {
     head.extend(data);
     fs::write(out.join("lens.ico"), head).unwrap();
     fs::write(out.join("lens.rc"), "1 ICON \"lens.ico\"\n").unwrap();
-    let root =
-        PathBuf::from(std::env::var_os("ProgramFiles(x86)").unwrap()).join("Windows Kits/10/bin");
-    let rc = fs::read_dir(root)
-        .unwrap()
-        .flatten()
-        .map(|e| e.path().join("x64/rc.exe"))
-        .filter(|p| p.is_file())
-        .max()
-        .unwrap();
-    assert!(Command::new(rc)
-        .current_dir(&out)
-        .args(["/nologo", "lens.rc"])
-        .status()
-        .unwrap()
-        .success());
-    println!("cargo:rustc-link-arg={}", out.join("lens.res").display());
+    match resource(&out) {
+        Some(object) => println!("cargo:rustc-link-arg={}", object.display()),
+        // The app works without it. Only the icon of the exe file is missing then.
+        None => println!("cargo:warning=windres veya rc.exe bulunamadı, exe simgesiz derlendi"),
+    }
+}
+/// Compiles the icon with the tool that fits the linker: windres for GNU, rc.exe for MSVC.
+fn resource(out: &Path) -> Option<PathBuf> {
+    let gnu = std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|v| v == "gnu");
+    let (tool, args, object) = if gnu {
+        let args = ["-O", "coff", "lens.rc", "lens.o"];
+        (PathBuf::from("windres"), args.to_vec(), "lens.o")
+    } else {
+        let kits = PathBuf::from(std::env::var_os("ProgramFiles(x86)")?);
+        let rc = fs::read_dir(kits.join("Windows Kits/10/bin"))
+            .ok()?
+            .flatten()
+            .map(|e| e.path().join("x64/rc.exe"))
+            .filter(|p| p.is_file())
+            .max()?;
+        (rc, vec!["/nologo", "lens.rc"], "lens.res")
+    };
+    let done = Command::new(tool).current_dir(out).args(args).status();
+    done.is_ok_and(|s| s.success()).then(|| out.join(object))
 }

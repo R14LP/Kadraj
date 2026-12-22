@@ -98,29 +98,10 @@ pub fn detect(
     }
     Ok(best)
 }
-/// Adds a line to takip-izle.txt if that file exists next to the app. It holds only numbers.
-fn trace(on: bool, line: impl FnOnce() -> String) {
-    use std::io::Write;
-    if on {
-        if std::fs::metadata(file("takip-izle.txt")).is_ok_and(|m| m.len() > 2_000_000) {
-            return;
-        }
-        let f = std::fs::OpenOptions::new()
-            .append(true)
-            .open(file("takip-izle.txt"));
-        if let Ok(mut f) = f {
-            let _ = writeln!(
-                f,
-                "{} {}",
-                chrono::Local::now().format("%H:%M:%S%.3f"),
-                line()
-            );
-        }
-    }
-}
 pub fn start(sh: Shared) {
     thread::spawn(move || {
-        let log = !cfg!(test) && file("takip-izle.txt").exists();
+        // Only numbers are written, and only if the file exists next to the app.
+        let trace = !cfg!(test) && file("takip-kayit.txt").exists();
         let mut active = 0;
         let mut net = None;
         let mut last = Instant::now();
@@ -192,9 +173,10 @@ pub fn start(sh: Shared) {
                     s.aim = follow.aim(Instant::now(), pose, limit);
                     let (aim, pace, late) =
                         (s.aim, s.pace, angle.map(|a| a.0.elapsed().as_millis()));
-                    trace(log, || {
-                        format!("goruldu={point:?} beklenen={prev:?} aci={pose:?} hedef={aim:?} motor={pace:?} gecikme={late:?} {follow:?}")
-                    });
+                    drop(s);
+                    if trace {
+                        log("takip-kayit", 2_000_000, &format!("goruldu={point:?} beklenen={prev:?} aci={pose:?} hedef={aim:?} motor={pace:?} gecikme={late:?} {follow:?}"));
+                    }
                 }
                 continue;
             }

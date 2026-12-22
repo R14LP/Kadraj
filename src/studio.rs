@@ -164,6 +164,10 @@ impl State {
             && !self.desk.privacy
             && self.desk.frozen.is_none()
     }
+    /// True while the motor follows in fixed steps because the camera angle is unknown.
+    pub fn stepped(&self) -> bool {
+        self.mode != 0 && self.motor && !self.precise
+    }
     pub fn stop_follow(&mut self) {
         self.mode = 0;
         self.target = None;

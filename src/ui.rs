@@ -135,6 +135,8 @@ pub struct App {
     keys: Arc<Mutex<Controls>>,
     user: String,
     pass: String,
+    /// The account in the encrypted file.
+    saved: Option<account::Account>,
     shared: Shared,
     demo: bool,
     show_keys: bool,
@@ -159,6 +161,13 @@ impl App {
             .as_ref()
             .and_then(|gl| preview::Preview::new(gl).ok())
             .map(|p| Arc::new(Mutex::new(p)));
+        // One attempt per start. Repeating a rejected password can lock the camera account.
+        if let Some(a) = account::Account::load() {
+            app.user = a.user.clone();
+            app.pass = a.pass.clone();
+            app.saved = Some(a);
+            app.connect(&cc.egui_ctx, false);
+        }
         app
     }
     pub fn new(ctx: &Context) -> Self {
@@ -371,6 +380,12 @@ impl App {
                     }
                     if fill(ui, "Kamerasız dene", false) {
                         go = Some(true);
+                    }
+                    if self.saved.is_some() && ui.button("Kayıtlı hesabı sil").clicked() {
+                        account::Account::forget();
+                        self.saved = None;
+                        self.user.clear();
+                        self.pass.clear();
                     }
                     let s = self.shared.lock().unwrap();
                     let msg = if self.error.is_empty() {
@@ -852,6 +867,9 @@ impl App {
                                 });
                                 ui.checkbox(&mut s.motor, "Motorla takip");
                             });
+                            if s.stepped() && live {
+                                ui.small("Kamera açısı okunamıyor. Adımlı takip kullanılıyor, yeniden denenecek.");
+                            }
                             if s.ai_error {
                                 ui.colored_label(ALERT, "Model açılamadı.");
                             } else if s.mode != 0 {
@@ -1329,6 +1347,19 @@ impl eframe::App for App {
             if s.desk.privacy || s.desk.preview_off {
                 self.large = false;
             }
+            // A picture proves that the camera accepted the account.
+            if !self.demo && s.frame.is_some() {
+                let a = account::Account {
+                    user: self.user.trim().into(),
+                    pass: self.pass.clone(),
+                };
+                if self.saved.as_ref() != Some(&a) {
+                    if !a.save() {
+                        s.notify("Hesap kaydedilemedi");
+                    }
+                    self.saved = Some(a);
+                }
+            }
             if s.desk
                 .toast
                 .as_ref()
@@ -1424,7 +1455,7 @@ impl eframe::App for App {
         Window::new("Kurulum").open(&mut self.help).default_width(388.).collapsible(false).show(ctx,|ui|{
  heading(ui,"1   Yerel ağ");ui.label("C211’i Tapo ile 2,4 GHz Wi-Fi ağına ekle. Bilgisayarını aynı ağa bağla.");
  heading(ui,"2   Kamera hesabı");ui.label("Tapo > Kamera ayarları > Gelişmiş ayarlar > Kamera hesabı bölümünde kullanıcı ve parola oluştur. Me > Third-Party Services > Third-Party Compatibility ayarını aç.");
- heading(ui,"3   Bağlantı");ui.label("Cihaz bilgilerindeki IP adresini ve kamera hesabını gir. Parola kaydedilmez.");
+ heading(ui,"3   Bağlantı");ui.label("Cihaz bilgilerindeki IP adresini ve kamera hesabını gir. Hesap ilk görüntüden sonra şifreli olarak kaydedilir ve sonraki açılışta kendiliğinden bağlanılır.");
  caption(ui,"RTSP 554   /   ONVIF 2020");ui.label("Modemde port yönlendirmesi açma.");
  heading(ui,"4   Sanal kamera");driver::guide(ui);
  });
@@ -1467,7 +1498,8 @@ impl Drop for App {
         {
             self.shared.lock().unwrap().run = false;
         }
-        for _ in 0..80 {
+        // FFmpeg may still have to start and finish the file.
+        for _ in 0..240 {
             if self.shared.lock().unwrap().desk.started.is_none() {
                 break;
             }

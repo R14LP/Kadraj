@@ -82,28 +82,40 @@ pub fn photo(sh: Shared, frame: Arc<Vec<u8>>) {
 }
 fn film(sh: &Shared) -> Result<PathBuf> {
     let path = target("mkv")?;
-    let mut child = encoder()
-        .args([
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-tune",
-            "zerolatency",
-            "-crf",
-            "19",
-            "-threads",
-            "2",
-            "-g",
-            "40",
-            "-pix_fmt",
-            "yuv420p",
-        ])
-        .arg(&path)
-        .spawn()?;
-    let mut input = child.stdin.take().unwrap();
+    // FFmpeg can need several seconds to start on a busy PC. Pictures wait in the queue for up
+    // to ten seconds, so nothing is lost.
+    let (queue, frames) = std::sync::mpsc::sync_channel::<Arc<Vec<u8>>>(200);
+    let mut cmd = encoder();
+    cmd.args([
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-tune",
+        "zerolatency",
+        "-crf",
+        "19",
+        "-threads",
+        "2",
+        "-g",
+        "40",
+        "-pix_fmt",
+        "yuv420p",
+    ])
+    .arg(&path);
+    let writer = thread::spawn(move || -> Result<()> {
+        let mut child = cmd.spawn()?;
+        let mut input = child.stdin.take().unwrap();
+        let res = frames.into_iter().try_for_each(|f| input.write_all(&f));
+        drop(input);
+        let end = child.wait()?;
+        res?;
+        ensure!(end.success());
+        Ok(())
+    });
     let start = Instant::now();
     let mut tick = start;
+    let mut count = 0;
     let mut blank = vec![16; SIZE];
     blank[W * H..].fill(128);
     let blank = Arc::new(blank);
@@ -120,22 +132,27 @@ fn film(sh: &Shared) -> Result<PathBuf> {
                 s.desk.output.clone().unwrap_or_else(|| blank.clone())
             }
         };
-        if input.write_all(&frame).is_err() {
+        if queue.send(frame).is_err() {
             break;
         }
+        count += 1;
         tick += ms(50);
         if tick.elapsed() > ms(250) {
             tick = Instant::now();
         }
         thread::sleep(tick.saturating_duration_since(Instant::now()));
     }
-    drop(input);
+    drop(queue);
     {
         let mut s = sh.lock().unwrap();
         s.desk.finalizing = true;
         s.desk.record = false;
     }
-    ensure!(child.wait()?.success());
+    writer.join().unwrap()?;
+    if count == 0 {
+        let _ = fs::remove_file(&path);
+    }
+    ensure!(count > 0);
     Ok(path)
 }
 pub fn record(sh: Shared) {
@@ -153,24 +170,27 @@ pub fn record(sh: Shared) {
     });
 }
 #[test]
-#[ignore = "Uses FFmpeg and writes into the test directory"]
 fn local_recording() {
     let mut v = vec![128; SIZE];
-    v[..W * H].fill(140);
+    for (i, p) in v[..W * H].iter_mut().enumerate() {
+        *p = (i * 7919 % 200) as u8 + 20;
+    }
     let f = Arc::new(v);
     assert!(shoot(&f).unwrap().metadata().unwrap().len() > 100);
-    let sh = Arc::new(Mutex::new(State {
-        run: true,
-        ..Default::default()
-    }));
-    {
-        let mut s = sh.lock().unwrap();
-        s.desk.output = Some(f);
+    // The first recording is shorter than the start of FFmpeg.
+    for length in [150, 900] {
+        let mut s = State {
+            run: true,
+            ..Default::default()
+        };
+        s.desk.output = Some(f.clone());
         s.desk.record = true;
+        let sh = Arc::new(Mutex::new(s));
+        let copy = sh.clone();
+        let t = thread::spawn(move || film(&copy).unwrap());
+        thread::sleep(ms(length));
+        sh.lock().unwrap().desk.record = false;
+        let path = t.join().unwrap();
+        assert!(path.metadata().unwrap().len() > 20_000, "{length}");
     }
-    let copy = sh.clone();
-    let t = thread::spawn(move || film(&copy).unwrap());
-    thread::sleep(ms(900));
-    sh.lock().unwrap().desk.record = false;
-    assert!(t.join().unwrap().metadata().unwrap().len() > 1000);
 }

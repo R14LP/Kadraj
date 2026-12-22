@@ -9,6 +9,8 @@ pub const VIDEO_LAG: Duration = Duration::from_millis(130);
 const MOTOR_LAG: f32 = 0.09;
 /// Below this speed the person counts as standing still.
 const STILL: f32 = 0.04;
+/// The largest vertical distance from the center, in picture heights, that starts no turn.
+const TILT_START: f32 = 0.28;
 /// How far the search goes past the place where the person was last seen.
 const SWEEP: f32 = 0.9;
 /// Command values and the speeds they give in units per second, measured on a Tapo C211.
@@ -276,7 +278,11 @@ impl Follow {
             self.speed.0
         };
         let at = (w.0 + v * gone, w.1);
-        let limits = [threshold / GAIN.0, threshold.max(0.12) * 1.5 / GAIN.1];
+        // Tilt starts later than pan, but always well before the person leaves the picture.
+        let limits = [
+            threshold / GAIN.0,
+            (threshold.max(0.12) * 1.5).min(TILT_START) / GAIN.1,
+        ];
         let done = [0.022, 0.05];
         let err = [at.0 - pose.0, at.1 - pose.1];
         // Rest only after several pictures agree, so the person really ends up in the center.
@@ -535,6 +541,21 @@ mod sim {
         assert!(end.iter().all(|l| (l.1 - 0.5).abs() < 0.1), "{:?}", end[0]);
         let top = log.iter().map(|l| l.2).fold(0., f32::max);
         assert!(top < 0.55, "went past the person to {top}");
+    }
+    #[test]
+    fn tilt_starts_before_the_edge() {
+        for threshold in [0.06, 0.135, 0.26, 0.35] {
+            let mut f = Follow::default();
+            let t = Instant::now();
+            let mut active = [true; 2];
+            for i in 0..40 {
+                let y = if i < 20 { 0.5 } else { 0.2 };
+                f.saw(t + ms(i * 125), (0.5, y), (0., 0.), (false, false));
+                active = f.aim(t + ms(i * 125), (0., 0.), threshold).unwrap().active;
+                assert!(i != 19 || active == [false; 2]);
+            }
+            assert_eq!(active, [false, true], "{threshold}");
+        }
     }
     #[test]
     fn stays_when_a_still_person_is_missed() {

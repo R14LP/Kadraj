@@ -44,7 +44,8 @@ fn preview() {
         s.clone(),
         egui::Context::default(),
     );
-    for _ in 0..100 {
+    // FFmpeg alone can need several seconds to start on a busy PC.
+    for _ in 0..250 {
         thread::sleep(ms(60));
         let mut g = s.lock().unwrap();
         assert!(g.run, "{}", g.message);
@@ -227,5 +228,26 @@ fn onvif_loopback() {
     let took = begin.elapsed();
     assert!(took > ms(1400) && took < ms(2200), "{took:?}");
     assert_eq!(moves, 3, "the one second limit must be renewed while held");
+    // Tracking without the angle asks for it again and returns to the precise mode.
+    {
+        let mut s = shared.lock().unwrap();
+        s.precise = false;
+        s.motor = true;
+        assert!(s.stepped() && !s.following());
+    }
+    let begin = Instant::now();
+    while !shared.lock().unwrap().precise {
+        assert!(begin.elapsed() < ms(3000), "the angle was not read again");
+        let Ok((mut sock, _)) = server.accept() else {
+            thread::sleep(ms(5));
+            continue;
+        };
+        sock.set_nonblocking(false).unwrap();
+        let mut buf = [0; 4096];
+        let n = sock.read(&mut buf).unwrap();
+        assert!(std::str::from_utf8(&buf[..n]).unwrap().contains("GetStatus"));
+        write!(sock, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{angle}", angle.len()).unwrap();
+    }
+    assert!(shared.lock().unwrap().following());
     shared.lock().unwrap().run = false;
 }
