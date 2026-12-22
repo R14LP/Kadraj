@@ -396,6 +396,96 @@ fn onvif_loopback() {
         shared.lock().unwrap().run = false;
         thread::sleep(ms(100));
     }
+    // Leaving in order: turn, arrive, switch off, disconnect. Then once more with a camera that
+    // refuses to switch off, and once ended by the user on the way.
+    for case in 0..3 {
+        let shared = Arc::new(Mutex::new(State {
+            run: true,
+            frame: Some(video::Pic::blank()),
+            ..Default::default()
+        }));
+        {
+            let mut s = shared.lock().unwrap();
+            s.desk.lib.clock = true;
+            s.desk.lib.spots.push(studio::Spot {
+                name: "Duvar".into(),
+                at: (-1., -0.2),
+            });
+            s.desk.lib.home = Some(0);
+            s.desk.lib.home_exit = true;
+            (s.desk.cam.alive, s.desk.cam.known) = (true, true);
+        }
+        ptz::start(
+            Camera {
+                ip: Ipv4Addr::LOCALHOST,
+                user: "lab".into(),
+                pass: "test_secret".into(),
+                stream: 1,
+                demo: false,
+            },
+            shared.clone(),
+        );
+        let begin = Instant::now();
+        let (mut asked, mut turns, mut moving) = (false, 0, 0);
+        let mut off_at = None;
+        loop {
+            assert!(begin.elapsed() < ms(9000), "leaving takes too long");
+            {
+                let mut s = shared.lock().unwrap();
+                if s.precise && !asked {
+                    asked = true;
+                    drop(s);
+                    leave::start(shared.clone(), egui::Context::default());
+                    keys::act(&mut shared.lock().unwrap(), 0);
+                    continue;
+                }
+                assert!(s.command.is_none(), "keys must not disturb the way out");
+                if let Some(v) = s.desk.cam.want_off.take() {
+                    assert!(v && s.run);
+                    off_at = Some(moving);
+                    s.desk.cam.off = case != 1;
+                }
+                if case == 2 && moving == 2 {
+                    s.run = false;
+                }
+                if asked && !s.run && !s.desk.motor_live {
+                    break;
+                }
+            }
+            let Ok((mut sock, _)) = server.accept() else {
+                thread::sleep(ms(3));
+                continue;
+            };
+            sock.set_nonblocking(false).unwrap();
+            let mut buf = [0; 4096];
+            let n = sock.read(&mut buf).unwrap();
+            let req = std::str::from_utf8(&buf[..n]).unwrap();
+            let here;
+            let reply = if req.contains(clock) {
+                second.as_str()
+            } else if req.contains(caps) {
+                paths
+            } else if req.contains(prof) {
+                main
+            } else if req.contains("GetStatus") {
+                moving += (turns > 0) as i32;
+                let x = (0.2 - 0.3 * moving as f32).max(-1.);
+                here = format!("<r><Position><PanTilt x=\"{x}\" y=\"-0.2\"/></Position></r>");
+                here.as_str()
+            } else {
+                assert!(req.contains(r#"x="-1.0000" y="-0.2000""#), "{req}");
+                turns += 1;
+                "<r/>"
+            };
+            write!(sock, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}", reply.len()).unwrap();
+        }
+        let s = shared.lock().unwrap();
+        assert_eq!(turns, 1, "one turn, and no second one at the end");
+        // Four reports on the way. The camera is switched off only at the fourth.
+        assert_eq!(off_at, (case != 2).then_some(4));
+        assert_eq!(s.desk.failed, case == 1);
+        assert!(case == 2 || s.message.contains(["kapatıldı", "hâlâ açık"][case]), "{}", s.message);
+    }
 }
 
 /// Uses the saved account and address. Run it only while no other program moves the camera.

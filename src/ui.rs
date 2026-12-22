@@ -159,6 +159,10 @@ pub struct App {
     release: bool,
     /// Start the settings connection after this frame, when the state is free again.
     enable: bool,
+    /// End the connection in order after this frame.
+    leave: bool,
+    /// Close the window when that is done.
+    quit: bool,
 }
 impl App {
     pub fn with_gl(cc: &eframe::CreationContext<'_>) -> Self {
@@ -277,14 +281,16 @@ impl App {
             stream: self.cfg.stream.clamp(1, 2),
             demo,
         };
-        video::start(c.clone(), self.shared.clone(), ctx.clone());
         if !demo {
-            ptz::start(c, self.shared.clone());
+            ptz::start(c.clone(), self.shared.clone());
             if !self.cloud.is_empty() {
-                tapo::start(ip, self.cloud.clone(), self.shared.clone());
+                let open = self.cfg.lib.open;
+                tapo::start(ip, self.cloud.clone(), open, self.shared.clone());
             }
             track::start(self.shared.clone());
         }
+        // After the settings, because the picture waits until the camera is switched on.
+        video::start(c, self.shared.clone(), ctx.clone());
         shortcuts(self.shared.clone(), self.keys.clone(), demo);
     }
 
@@ -989,6 +995,10 @@ impl App {
                     }
                 });
                 if fill(ui, "Bağlantıyı kes", false) {
+                    if s.desk.lib.shut && !self.demo {
+                        self.leave = true;
+                        return;
+                    }
                     s.run = false;
                     s.cast = false;
                     s.frame = None;
@@ -1199,7 +1209,10 @@ fn spots(ui: &mut Ui, s: &mut State, name: &mut String, live: bool) {
                 }
             }
         });
-        ui.checkbox(&mut s.desk.lib.home_exit, "Bağlantı kapanınca da dön");
+        // Switching the camera off includes this turn.
+        if !s.desk.lib.shut {
+            ui.checkbox(&mut s.desk.lib.home_exit, "Bağlantı kapanınca da dön");
+        }
     }
     if let Some(at) = go {
         if !s.desk.privacy && s.desk.frozen.is_none() {
@@ -1407,7 +1420,23 @@ fn looks(ui: &mut Ui, s: &mut State) {
     }
 }
 fn options(ui: &mut Ui, s: &mut State, demo: bool) {
+    let known = s.desk.cam.known;
     let lib = &mut s.desk.lib;
+    heading(ui, "Açılış ve kapanış");
+    ui.checkbox(&mut lib.open, "Açılışta kamerayı aç ve dön")
+        .on_hover_text("Bağlanınca kamera açılır ve Başla seçili konuma döner.");
+    if lib.open && lib.start.is_none() {
+        ui.small("Kamera bölümünde bir konum için Başla seç. Yoksa kamera açılır ama dönmez.");
+    }
+    ui.checkbox(&mut lib.shut, "Çıkışta dön ve kamerayı kapat")
+        .on_hover_text("Bağlantı kesilirken veya pencere kapanırken kamera Bekle seçili konuma döner ve kapanır.");
+    if lib.shut && lib.home.is_none() {
+        ui.small("Kamera bölümünde bir konum için Bekle seç. Yoksa kamera olduğu yerde kapanır.");
+    }
+    if !known && !demo && (lib.open || lib.shut) {
+        ui.small("Kamerayı açıp kapatmak için Kamera bölümünde TP-Link şifresi gerekir.");
+    }
+    ui.separator();
     heading(ui, "Önizleme");
     ui.horizontal(|ui| {
         ui.checkbox(&mut lib.grid, "Izgara");
@@ -1503,10 +1532,31 @@ impl eframe::App for App {
     }
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         ctx.request_repaint_after(ms(350));
-        let run = self.shared.lock().unwrap().run;
-        if !run {
+        let (run, leaving, shut) = {
+            let s = self.shared.lock().unwrap();
+            let shut = s.run && s.desk.lib.shut && !self.demo;
+            (s.run, s.desk.leaving.clone().filter(|_| s.run), shut)
+        };
+        // Closing the window also switches the camera off. A second click closes at once.
+        if ctx.input(|i| i.viewport().close_requested()) && shut && !self.quit {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.quit = true;
+            self.leave = true;
+        }
+        if std::mem::take(&mut self.leave) {
+            leave::start(self.shared.clone(), ctx.clone());
+        }
+        if !run || leaving.is_some() {
             self.editing = false;
             self.large = false;
+            self.previous = None;
+            self.texture = None;
+        }
+        if !run && std::mem::take(&mut self.quit) {
+            // If the camera is still on, the window stays and says so.
+            if !self.shared.lock().unwrap().desk.failed {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.large = false;
@@ -1555,7 +1605,7 @@ impl eframe::App for App {
         }
         if std::mem::take(&mut self.enable) && run {
             if let Ok(ip) = self.cfg.ip.trim().parse() {
-                tapo::start(ip, self.cloud.clone(), self.shared.clone());
+                tapo::start(ip, self.cloud.clone(), false, self.shared.clone());
             }
         }
         if self.dirty.is_some_and(|t| t.elapsed() > ms(380)) {
@@ -1635,7 +1685,25 @@ impl eframe::App for App {
                 ui.add_space(4.);
                 ui.separator();
                 ScrollArea::vertical().show(ui, |ui| {
-                    if run {
+                    if let Some(step) = &leaving {
+                        ui.add_space((ui.available_height() / 3.).max(60.));
+                        ui.vertical_centered(|ui| {
+                            ui.add(Spinner::new().size(34.).color(GREEN));
+                            ui.add_space(8.);
+                            ui.label(text(step, 22., TEXT).strong());
+                            ui.label(text("Bitince bağlantı kendiliğinden kesilir.", 14., SUB));
+                            ui.add_space(8.);
+                            if btn(ui, "Hemen kes", 130., 34., false)
+                                .on_hover_text("Kamera açık kalabilir")
+                                .clicked()
+                            {
+                                let mut s = self.shared.lock().unwrap();
+                                s.run = false;
+                                s.frame = None;
+                                s.message.clear();
+                            }
+                        });
+                    } else if run {
                         self.studio(ui);
                     } else {
                         self.setup(ui);
@@ -1711,4 +1779,84 @@ fn settings_upgrade() {
     let reload = parse_settings(&serde_json::to_vec(&s).unwrap());
     assert_eq!(reload.binds[7].label(), "Shift + F7");
     assert_eq!(reload.binds[8].label(), "K");
+}
+/// Closes a real window and checks that it stays until the camera is off. Neither the settings
+/// nor the account are written: both are equal to what the app would save.
+#[test]
+#[ignore = "Opens a window for some seconds"]
+fn window_waits_for_the_camera() {
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    struct Probe {
+        app: App,
+        begin: Instant,
+        step: u8,
+        log: Arc<Mutex<Vec<&'static str>>>,
+    }
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            self.log.lock().unwrap().push("closed");
+        }
+    }
+    impl eframe::App for Probe {
+        fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+            for e in ctx.input(|i| i.events.clone()) {
+                if let (Event::Screenshot { image, .. }, Some(dir)) = (e, std::env::var_os("KADRAJ_EKRAN")) {
+                    let mut v = format!("P6 {} {} 255\n", image.size[0], image.size[1]).into_bytes();
+                    v.extend(image.pixels.iter().flat_map(|p| [p.r(), p.g(), p.b()]));
+                    let name = format!("ekran{}.ppm", self.step);
+                    std::fs::write(std::path::Path::new(&dir).join(name), v).unwrap();
+                }
+            }
+            let t = self.begin.elapsed();
+            let shot = |ctx: &Context| ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
+            match self.step {
+                0 if t > ms(500) => shot(ctx),
+                1 if t > ms(1000) => ctx.send_viewport_cmd(ViewportCommand::Close),
+                2 if t > ms(1600) => shot(ctx),
+                3 if t > ms(2200) => {
+                    let mut s = self.app.shared.lock().unwrap();
+                    assert!(s.run && s.desk.leaving.is_some());
+                    assert_eq!(s.desk.cam.want_off.take(), Some(true));
+                    self.log.lock().unwrap().push("off");
+                    s.desk.cam.off = true;
+                }
+                _ => {
+                    self.app.update(ctx, frame);
+                    ctx.request_repaint_after(ms(30));
+                    return;
+                }
+            }
+            self.step += 1;
+            self.app.update(ctx, frame);
+            ctx.request_repaint_after(ms(30));
+        }
+    }
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let out = log.clone();
+    eframe::run_native(
+        "Kadraj test",
+        eframe::NativeOptions {
+            viewport: ViewportBuilder::default().with_inner_size([1140., 808.]).with_active(false),
+            event_loop_builder: Some(Box::new(|b| {
+                b.with_any_thread(true);
+            })),
+            ..Default::default()
+        },
+        Box::new(move |cc| {
+            let mut app = App::new(&cc.egui_ctx);
+            (app.cfg.lib.open, app.cfg.lib.shut) = (true, true);
+            app.tab = 2;
+            let mut s = State {
+                run: true,
+                speed: app.cfg.speed,
+                ..Default::default()
+            };
+            s.desk.lib = app.cfg.lib.clone();
+            (s.desk.cam.alive, s.desk.cam.known) = (true, true);
+            app.shared = Arc::new(Mutex::new(s));
+            Ok(Box::new(Probe { app, begin: Instant::now(), step: 0, log: out }))
+        }),
+    )
+    .unwrap();
+    assert_eq!(*log.lock().unwrap(), ["off", "closed"]);
 }

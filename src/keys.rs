@@ -161,7 +161,7 @@ pub struct Controls {
 }
 pub const ARROWS: [Point; 4] = [(-0.5, 0.), (0.5, 0.), (0., 0.5), (0., -0.5)];
 pub fn act(s: &mut State, i: usize) {
-    if s.desk.privacy && !matches!(i, 18 | 21) {
+    if s.desk.leaving.is_some() || (s.desk.privacy && !matches!(i, 18 | 21)) {
         return;
     }
     if i < 10 {

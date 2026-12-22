@@ -429,12 +429,17 @@ pub struct Cam {
     pub off: bool,
     pub want_night: Option<u8>,
     pub want_off: Option<bool>,
+    /// A change is on its way to the camera.
+    pub busy: bool,
+    /// When the camera was switched on. It needs some seconds until it sends a picture.
+    pub woke: Option<Instant>,
     pub msg: String,
 }
 fn port(ip: Ipv4Addr) -> SocketAddr {
     (ip, 443).into()
 }
-pub fn start(ip: Ipv4Addr, pass: String, sh: Shared) {
+/// Reads the settings and keeps them up to date. `open` first switches the camera on.
+pub fn start(ip: Ipv4Addr, pass: String, open: bool, sh: Shared) {
     {
         let mut s = sh.lock().unwrap();
         if s.desk.cam.alive {
@@ -442,13 +447,16 @@ pub fn start(ip: Ipv4Addr, pass: String, sh: Shared) {
         }
         s.desk.cam = Cam {
             alive: true,
+            want_off: open.then_some(false),
             msg: "Kamera ayarları okunuyor…".into(),
             ..Default::default()
         };
     }
     thread::spawn(move || {
         serve(Client::new(port(ip), &pass), &sh);
-        sh.lock().unwrap().desk.cam.alive = false;
+        let mut s = sh.lock().unwrap();
+        s.desk.cam.alive = false;
+        s.desk.cam.busy = false;
     });
 }
 fn serve(mut c: Client, sh: &Shared) {
@@ -459,7 +467,10 @@ fn serve(mut c: Client, sh: &Shared) {
             if !s.run {
                 return;
             }
-            (s.desk.cam.want_night.take(), s.desk.cam.want_off.take())
+            let cam = &mut s.desk.cam;
+            let want = (cam.want_night.take(), cam.want_off.take());
+            cam.busy = want != (None, None);
+            want
         };
         // Changes made in the Tapo app show up within a minute.
         if night.is_none() && off.is_none() && read.is_some_and(|t| t.elapsed() < ms(60_000)) {
@@ -467,12 +478,16 @@ fn serve(mut c: Client, sh: &Shared) {
             continue;
         }
         read = Some(Instant::now());
+        let mut woke = false;
         let mut work = || -> Result<(Option<u8>, bool)> {
             if let Some(v) = night {
                 c.set_night(v)?;
             }
             if let Some(v) = off {
-                c.set_off(v)?;
+                if c.off()? != v {
+                    c.set_off(v)?;
+                    woke = !v;
+                }
             }
             // In this order a refused password is tried only once.
             let off = c.off()?;
@@ -480,6 +495,10 @@ fn serve(mut c: Client, sh: &Shared) {
         };
         let res = work();
         let mut s = sh.lock().unwrap();
+        s.desk.cam.busy = false;
+        if woke {
+            s.desk.cam.woke = Some(Instant::now());
+        }
         match res {
             Ok((night, off)) => {
                 let cam = &mut s.desk.cam;
@@ -539,6 +558,33 @@ fn fake_camera() {
     assert!(c.off().unwrap());
     // A lost session is opened again without a visible error.
     c.open.as_mut().unwrap().stok = "eski".into();
+    assert!(c.off().unwrap());
+    // The background thread switches it on when connecting and off when leaving.
+    let sh = Shared::default();
+    {
+        let mut s = sh.lock().unwrap();
+        s.run = true;
+        s.desk.cam.want_off = Some(false);
+    }
+    let sh2 = sh.clone();
+    let worker = thread::spawn(move || serve(Client::new(addr, "sahte şifre"), &sh2));
+    for off in [false, true] {
+        let begin = Instant::now();
+        loop {
+            let mut s = sh.lock().unwrap();
+            let cam = &mut s.desk.cam;
+            if cam.known && !cam.busy && cam.want_off.is_none() {
+                assert_eq!((cam.off, cam.woke.is_some()), (off, true), "{}", cam.msg);
+                cam.want_off = Some(true);
+                break;
+            }
+            assert!(begin.elapsed() < ms(9000), "{}", cam.msg);
+            drop(s);
+            thread::sleep(ms(20));
+        }
+    }
+    sh.lock().unwrap().run = false;
+    worker.join().unwrap();
     assert!(c.off().unwrap());
     let e = Client::new(addr, "yanlış").night().unwrap_err();
     assert!(e.is::<Rejected>(), "{e}");

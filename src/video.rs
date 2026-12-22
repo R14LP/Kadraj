@@ -319,6 +319,20 @@ fn session(c: &Camera, shared: &Shared, signal: &SyncSender<()>) -> (bool, Optio
         });
     (flags.seen.load(Relaxed), res.err().map(judge))
 }
+/// The reason to show if there is no picture because the camera is switched off.
+fn closed(sh: &Shared) -> Option<String> {
+    let begin = Instant::now();
+    loop {
+        let s = sh.lock().unwrap();
+        let cam = &s.desk.cam;
+        if cam.known || !cam.alive || !s.run || begin.elapsed() > ms(4000) {
+            let text = "Kamera kapalı. Önce “Kapalı kamerayı aç” düğmesine bas.";
+            return (cam.known && cam.off).then(|| text.into());
+        }
+        drop(s);
+        thread::sleep(ms(50));
+    }
+}
 pub fn start(c: Camera, shared: Shared, ctx: egui::Context) {
     thread::spawn(move || {
         // The renderer outlives single connections, so the virtual camera and a
@@ -328,6 +342,18 @@ pub fn start(c: Camera, shared: Shared, ctx: egui::Context) {
             let (sh, ctx) = (shared.clone(), ctx.clone());
             thread::spawn(move || render(sh, ctx, frames))
         };
+        // A camera that is switched off sends no picture, so it is switched on first.
+        let begin = Instant::now();
+        loop {
+            let mut s = shared.lock().unwrap();
+            let cam = &s.desk.cam;
+            if !s.run || !(cam.busy || cam.want_off.is_some()) || begin.elapsed() > ms(15_000) {
+                break;
+            }
+            s.message = "Kamera açılıyor…".into();
+            drop(s);
+            thread::sleep(ms(50));
+        }
         let mut had = false;
         let mut wait = 1;
         let message = 'link: loop {
@@ -335,15 +361,17 @@ pub fn start(c: Camera, shared: Shared, ctx: egui::Context) {
             had |= seen;
             let Some(end) = end else { break None };
             // A first attempt that never showed a picture is most likely a wrong setting.
-            if end.stop || !had || c.demo {
-                break Some(end.text);
+            let woke = shared.lock().unwrap().desk.cam.woke;
+            let warming = !had && woke.is_some_and(|t| t.elapsed() < ms(40_000));
+            if end.stop || c.demo || !(had || warming) {
+                break Some(closed(&shared).unwrap_or(end.text));
             }
             if seen {
                 wait = 1;
             }
             {
                 let mut s = shared.lock().unwrap();
-                s.lost = true;
+                s.lost = had;
                 s.fps = 0;
             }
             ctx.request_repaint();

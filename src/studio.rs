@@ -113,6 +113,10 @@ pub struct Library {
     pub start: Option<usize>,
     pub idle: u64,
     pub home_exit: bool,
+    /// Switch the camera on and turn to the start position when connecting.
+    pub open: bool,
+    /// Turn to the waiting position and switch the camera off before the connection ends.
+    pub shut: bool,
     pub fast: bool,
     /// The date and time that the camera writes into the picture.
     pub clock: bool,
@@ -141,6 +145,8 @@ impl Default for Library {
             start: None,
             idle: 0,
             home_exit: false,
+            open: true,
+            shut: true,
             fast: false,
             clock: false,
             logo: false,
@@ -178,6 +184,12 @@ pub struct Desk {
     /// True until the motor thread has ended.
     pub motor_live: bool,
     pub cam: tapo::Cam,
+    /// What happens right now while the connection is being closed in order.
+    pub leaving: Option<String>,
+    /// The camera has reached the waiting position, or cannot.
+    pub settled: bool,
+    /// The camera could not be switched off.
+    pub failed: bool,
 }
 impl State {
     pub fn notify(&mut self, t: impl Into<String>) {
@@ -209,7 +221,7 @@ impl State {
     }
     pub fn start(&self) -> Option<Point> {
         let l = &self.desk.lib;
-        Some(l.spots.get(l.start?)?.at)
+        Some(l.spots.get(l.start.filter(|_| l.open)?)?.at)
     }
     /// The waiting position and the idle seconds before the camera goes there by itself.
     pub fn rest(&self) -> Option<(Point, f32)> {

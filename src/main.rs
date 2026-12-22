@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod account;
 mod keys;
+mod leave;
 mod logo;
 mod media;
 mod motion;

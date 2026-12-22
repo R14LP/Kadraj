@@ -408,6 +408,32 @@ impl Motor {
             format!(r#"<t:Position><tt:PanTilt x="{x:.4}" y="{y:.4}"/></t:Position>"#);
         self.send("AbsoluteMove", &body).map(|_| ())
     }
+    /// Waits until the camera looks at `at`. False if it stopped somewhere else, `None` if
+    /// `stop` or the end of the connection came first.
+    fn arrive(&mut self, at: Point, stop: impl Fn(&State) -> bool) -> Option<bool> {
+        let begin = Instant::now();
+        let mut last = (Instant::now(), (9f32, 9f32));
+        while begin.elapsed() < ms(16_000) {
+            thread::sleep(ms(150));
+            {
+                let s = self.sh.lock().unwrap();
+                if !s.run || stop(&s) {
+                    return None;
+                }
+            }
+            let Ok(p) = self.angle() else { continue };
+            if (p.0 - at.0).abs() < 0.02 && (p.1 - at.1).abs() < 0.03 {
+                return Some(true);
+            }
+            // Reports can stand still for half a second although the camera turns.
+            if (p.0 - last.1 .0).abs() + (p.1 - last.1 .1).abs() > 0.004 {
+                last = (Instant::now(), p);
+            } else if last.0.elapsed() > ms(1500) {
+                break;
+            }
+        }
+        Some(false)
+    }
     /// One arrow press by angle: a small step, or on to the end while the arrow is held.
     fn steer(&mut self, dir: Point, to: Point, step: u64) -> Result<()> {
         let here = self.angle()?;
@@ -692,7 +718,9 @@ pub fn start(c: Camera, sh: Shared) {
             let (dir, refresh, goto, stop, step, aim, blind, go, add, show, used) = {
                 let mut s = sh.lock().unwrap();
                 if !s.run {
-                    let home = s.home().filter(|_| s.desk.lib.home_exit && s.precise);
+                    let home = s.home().filter(|_| {
+                        s.desk.lib.home_exit && s.precise && s.desk.leaving.is_none()
+                    });
                     drop(s);
                     if let Some(at) = home {
                         let _ = motor.turn(at);
@@ -715,6 +743,7 @@ pub fn start(c: Camera, sh: Shared) {
                     s.desk.used,
                 )
             };
+            let mut fresh = false;
             let go = go.or_else(|| {
                 let before = first?;
                 let s = sh.lock().unwrap();
@@ -740,6 +769,7 @@ pub fn start(c: Camera, sh: Shared) {
                     s.ptz = "ONVIF hazır".into();
                 }
                 first = None;
+                fresh = true;
                 at
             });
             if show != clock && motor.link.is_some() {
@@ -792,8 +822,29 @@ pub fn start(c: Camera, sh: Shared) {
                 continue;
             }
             if let (Some(at), false) = (go, stop) {
-                if motor.allowed() && motor.turn(at).is_err() {
-                    sh.lock().unwrap().notify("Konuma gidilemedi");
+                let leaving = sh.lock().unwrap().desk.leaving.is_some();
+                // A camera that was just switched on can ignore the first order.
+                for _ in 0..if fresh || leaving { 2 } else { 1 } {
+                    if !motor.allowed() {
+                        break;
+                    }
+                    if motor.turn(at).is_err() {
+                        sh.lock().unwrap().notify("Konuma gidilemedi");
+                        break;
+                    }
+                    if !(fresh || leaving) {
+                        break;
+                    }
+                    let other = |s: &State| {
+                        let busy = s.mode != 0 || s.command.is_some() || s.desk.go.is_some();
+                        !leaving && (busy || s.desk.used != used || s.desk.leaving.is_some())
+                    };
+                    if motor.arrive(at, other) != Some(false) {
+                        break;
+                    }
+                }
+                if leaving {
+                    sh.lock().unwrap().desk.settled = true;
                 }
                 parked = None;
                 continue;

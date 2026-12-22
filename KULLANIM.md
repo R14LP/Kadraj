@@ -21,7 +21,16 @@ Yakınlaştırılmış takipte Kadraj art arda gelen karelerin ne kadar kaydığ
 
 ## Konumlar
 
-**Kamera > Konumlar** listesinde kamerayı istediğin yöne çevir, ad yaz ve **Burayı ekle** düğmesine bas. Konumun adına basınca kamera oraya döner. **Başla** düğmesi o konumu başlangıç yapar: Kadraj açılıp bağlanınca kamera oraya kendiliğinden döner. Bağlanırken bir yön tuşuna basarsan veya takibi açarsan dönmez. Yayın kopup kendiliğinden geri gelirse de dönmez. **Bekle** düğmesi o konumu bekleme konumu yapar. Kamera 1, 5 veya 15 dakika kullanılmayınca oraya kendiliğinden döner. Takip açıkken süre, kişi görünmediği sürece sayılır. **Beklemeye dön** düğmesi veya Kısayollar ekranında atadığın tuş hemen döndürür. İstersen bağlantı kapanınca da döner.
+**Kamera > Konumlar** listesinde kamerayı istediğin yöne çevir, ad yaz ve **Burayı ekle** düğmesine bas. Konumun adına basınca kamera oraya döner. **Başla** düğmesi o konumu başlangıç yapar: **Açılışta kamerayı aç ve dön** açıksa Kadraj bağlanınca kamera oraya kendiliğinden döner. Bağlanırken bir yön tuşuna basarsan veya takibi açarsan dönmez. Yayın kopup kendiliğinden geri gelirse de dönmez. **Bekle** düğmesi o konumu bekleme konumu yapar. Kamera 1, 5 veya 15 dakika kullanılmayınca oraya kendiliğinden döner. Takip açıkken süre, kişi görünmediği sürece sayılır. **Beklemeye dön** düğmesi veya Kısayollar ekranında atadığın tuş hemen döndürür. **Çıkışta dön ve kamerayı kapat** kapalıyken istersen bağlantı kesilince de döner.
+
+## Açılış ve kapanış
+
+**Araçlar** sekmesinin en üstünde birbirinden bağımsız iki seçenek vardır, ikisi de başta açıktır.
+
+- **Açılışta kamerayı aç ve dön:** Kadraj bağlanırken kamera kapalıysa önce onu açar, görüntü gelince **Başla** seçili konuma döner. Kapalıyken Kadraj yine bağlanmayı dener ama kamerayı açmaz ve döndürmez.
+- **Çıkışta dön ve kamerayı kapat:** **Bağlantıyı kes** düğmesi veya pencereyi kapatmak sırayla şunları yapar: kamera **Bekle** seçili konuma döner, vardıktan sonra kapanır, en son bağlantı kesilir. Bu sırada **Hemen kes** ile beklemeden çıkabilirsin, o zaman kamera açık kalabilir. Kamera kapatılamazsa pencere açık kalır ve bunu yazar.
+
+Kamerayı açıp kapatmak için TP-Link şifresinin girilmiş olması gerekir. Kapalı kamera telefondaki Tapo uygulamasında da görüntü vermez.
 
 ## Kamera ayarları
 
