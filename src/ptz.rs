@@ -70,7 +70,7 @@ fn call(
     body: &str,
 ) -> Result<String> {
     let begin = Instant::now();
-    let res = request(c, skew, path, service, action, body);
+    let res = request(c, skew, path, service, action, body, false);
     let took = begin.elapsed().as_millis();
     match &res {
         // Tracking sends these many times a second.
@@ -87,6 +87,7 @@ fn request(
     service: &str,
     action: &str,
     body: &str,
+    quick: bool,
 ) -> Result<String> {
     let nonce = rand::random::<[u8; 16]>();
     let now = (chrono::Utc::now() + chrono::Duration::seconds(skew.unwrap_or(0)))
@@ -111,9 +112,9 @@ fn request(
     );
     let mut auth = String::new();
     for _ in 0..5 {
-        let mut sock = TcpStream::connect_timeout(&(c.ip, 2020).into(), ms(1200))
+        let mut sock = TcpStream::connect_timeout(&(c.ip, 2020).into(), ms(if quick { 300 } else { 1200 }))
             .map_err(|e| Trouble::Offline(format!("2020 portuna bağlanılamadı: {e}")))?;
-        sock.set_read_timeout(Some(ms(2500)))?;
+        sock.set_read_timeout(Some(ms(if quick { 300 } else { 2500 })))?;
         sock.set_write_timeout(Some(ms(1000)))?;
         // The camera reads a request once and drops the connection if a part is missing.
         // So the whole request goes out in one write and stays below one network packet.
@@ -151,6 +152,10 @@ fn request(
         }
         // Dropped without an answer, so the command was not carried out. Send it again.
         if buf.is_empty() {
+            // The next question is worth more than a late answer.
+            if quick {
+                break;
+            }
             thread::sleep(ms(15));
             continue;
         }
@@ -393,18 +398,7 @@ impl Motor {
     }
     /// The current angle in position units.
     fn angle(&mut self) -> Result<Point> {
-        let xml = self.send("GetStatus", "")?;
-        let doc = Document::parse(xml.trim())?;
-        let p = doc
-            .descendants()
-            .find(|e| {
-                e.tag_name().name() == "PanTilt"
-                    && e.parent()
-                        .is_some_and(|p| p.tag_name().name() == "Position")
-            })
-            .context("Konum yok")?;
-        let axis = |n| -> Result<f32> { Ok(p.attribute(n).context("Konum yok")?.trim().parse()?) };
-        Ok((axis("x")?, axis("y")?))
+        position(&self.send("GetStatus", "")?)
     }
     /// Turns to an angle. The camera starts and brakes the motor itself, which is quiet. A speed
     /// value must not be added: with one, a C211 crawls.
@@ -548,30 +542,87 @@ fn positions(xml: &str) -> Result<Vec<(String, String)>> {
         .take(64)
         .collect())
 }
+/// The angle in a GetStatus reply.
+fn position(xml: &str) -> Result<Point> {
+    let doc = Document::parse(xml.trim())?;
+    let p = doc
+        .descendants()
+        .find(|e| {
+            e.tag_name().name() == "PanTilt"
+                && e.parent()
+                    .is_some_and(|p| p.tag_name().name() == "Position")
+        })
+        .context("Konum yok")?;
+    let axis = |n| -> Result<f32> { Ok(p.attribute(n).context("Konum yok")?.trim().parse()?) };
+    Ok((axis("x")?, axis("y")?))
+}
+/// Asks for the angle again and again in its own thread, because an answer can take half a
+/// second. Moves must not wait for it.
+struct Poll {
+    angles: std::sync::mpsc::Receiver<(Instant, Point)>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
+impl Poll {
+    fn new(motor: &Motor) -> Option<Self> {
+        let (c, l) = (motor.c.clone(), motor.link.as_ref()?);
+        let (path, skew) = (l.path.clone(), l.skew);
+        let body = format!("<t:ProfileToken>{}</t:ProfileToken>", l.token);
+        let (send, angles) = std::sync::mpsc::channel();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let end = stop.clone();
+        thread::spawn(move || {
+            while !end.load(std::sync::atomic::Ordering::Relaxed) {
+                let begin = Instant::now();
+                let xml = request(&c, Some(skew), &path, "ver20/ptz", "GetStatus", &body, true);
+                if let Ok(p) = xml.and_then(|x| position(&x)) {
+                    if send.send((begin + begin.elapsed() / 2, p)).is_err() {
+                        return;
+                    }
+                }
+                thread::sleep(ms(60).saturating_sub(begin.elapsed()).max(ms(10)));
+            }
+        });
+        Some(Self { angles, stop })
+    }
+}
+impl Drop for Poll {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 /// Follows the person with position moves and records where the camera looks.
-#[derive(Default)]
 struct Chase {
     drive: follow::Drive,
-    asked: Option<Instant>,
+    poll: Option<Poll>,
+    guide: follow::Guide,
+    heard: Instant,
     misses: u32,
 }
 impl Chase {
     fn step(&mut self, motor: &mut Motor, aim: Option<follow::Aim>) -> Result<()> {
-        if self.asked.is_none_or(|t| t.elapsed() > ms(70)) {
-            let begin = Instant::now();
-            self.asked = Some(begin);
-            let p = motor.angle()?;
-            let mut s = motor.sh.lock().unwrap();
-            s.pose.push_back((begin + begin.elapsed() / 2, p));
-            while s.pose.len() > 40 {
-                s.pose.pop_front();
-            }
+        let news: Vec<_> = self.poll.iter().flat_map(|p| p.angles.try_iter()).collect();
+        if !news.is_empty() {
+            self.heard = Instant::now();
         }
-        let last = motor.sh.lock().unwrap().pose.back().copied();
-        let Some((_, pose)) = last else {
+        let pose = {
+            let mut s = motor.sh.lock().unwrap();
+            for (t, p) in news {
+                self.guide.report(&mut s.pose, t, p);
+            }
+            self.guide.fill(&mut s.pose, Instant::now());
+            s.pose.back().map(|p| p.1)
+        };
+        if self.heard.elapsed() > ms(4000) {
+            // Finds the camera again after a restart, or fails and ends the precise mode.
+            motor.angle()?;
+            self.poll = Poll::new(motor);
+            self.heard = Instant::now();
+        }
+        let Some(pose) = pose else {
             return Ok(());
         };
         let order = self.drive.step(Instant::now(), pose, aim);
+        self.guide.order(order, pose, Instant::now());
         motor.sh.lock().unwrap().goal = self.drive.goal;
         match order {
             follow::Order::Keep => Ok(()),
@@ -594,6 +645,7 @@ pub fn start(c: Camera, sh: Shared) {
     sh.lock().unwrap().desk.motor_live = true;
     thread::spawn(move || {
         let _live = Live(sh.clone());
+        let untouched = sh.lock().unwrap().desk.used;
         loop {
             thread::sleep(ms(100));
             let s = sh.lock().unwrap();
@@ -625,6 +677,11 @@ pub fn start(c: Camera, sh: Shared) {
             let known = motor.angle().is_ok();
             sh.lock().unwrap().precise = known;
         }
+        // The chosen first view. It waits for a camera that answers late, but not if the user
+        // has done something in the meantime.
+        let opened = Instant::now();
+        let mut asked = None::<Instant>;
+        let mut first = Some(untouched);
         let mut chase: Option<Chase> = None;
         let mut probe: Option<Instant> = None;
         // The camera shows the date unless it was removed.
@@ -658,6 +715,33 @@ pub fn start(c: Camera, sh: Shared) {
                     s.desk.used,
                 )
             };
+            let go = go.or_else(|| {
+                let before = first?;
+                let s = sh.lock().unwrap();
+                let (at, ready, idle) = (s.start(), s.precise, s.mode == 0 && used == before);
+                drop(s);
+                if !idle || at.is_none() || opened.elapsed() > ms(60000) {
+                    first = None;
+                    return None;
+                }
+                if !ready {
+                    if asked.is_some_and(|t| t.elapsed() < ms(5000)) {
+                        return None;
+                    }
+                    asked = Some(Instant::now());
+                    if motor.link.is_none() {
+                        motor.link = discover(&motor.c).ok();
+                    }
+                    if motor.link.is_none() || motor.angle().is_err() {
+                        return None;
+                    }
+                    let mut s = sh.lock().unwrap();
+                    s.precise = true;
+                    s.ptz = "ONVIF hazır".into();
+                }
+                first = None;
+                at
+            });
             if show != clock && motor.link.is_some() {
                 clock = show;
                 if motor.clock(show).is_err() {
@@ -688,7 +772,13 @@ pub fn start(c: Camera, sh: Shared) {
                 let _ = motor.halt();
             }
             if let (Some(aim), false) = (aim, refresh || stop) {
-                let c = chase.get_or_insert_with(Chase::default);
+                let c = chase.get_or_insert_with(|| Chase {
+                    drive: Default::default(),
+                    poll: Poll::new(&motor),
+                    guide: Default::default(),
+                    heard: Instant::now(),
+                    misses: 0,
+                });
                 if c.step(&mut motor, aim).is_err() {
                     c.misses += 1;
                     if c.misses >= 6 {
@@ -918,4 +1008,36 @@ fn watch_real_camera() {
         println!("P {} {} {}", t.as_millis(), p.0, p.1);
     }
     sh.lock().unwrap().run = false;
+}
+/// Only reads: how often the angle arrives while tracking, and the longest gap.
+#[test]
+#[ignore = "Asks the real camera"]
+fn poll_real_camera() {
+    let cfg: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(file("ayarlar.json")).unwrap()).unwrap();
+    let a = account::Account::load().unwrap();
+    let c = Camera {
+        ip: cfg["ip"].as_str().unwrap().parse().unwrap(),
+        user: a.user,
+        pass: a.pass,
+        stream: 1,
+        demo: false,
+    };
+    let link = discover(&c).ok();
+    let motor = Motor {
+        c,
+        sh: Default::default(),
+        link,
+        form: 0,
+        stop: 0,
+        target: None,
+    };
+    let poll = Poll::new(&motor).unwrap();
+    thread::sleep(ms(10_000));
+    let all: Vec<_> = poll.angles.try_iter().collect();
+    let mut gaps: Vec<_> = all.windows(2).map(|w| (w[1].0 - w[0].0).as_millis()).collect();
+    gaps.sort();
+    let n = gaps.len();
+    eprintln!("aci: {} okuma, aralik orta {} ms, %90 {} ms, en uzun {} ms", n + 1, gaps[n / 2], gaps[n * 9 / 10], gaps[n - 1]);
+    assert!(n > 50);
 }

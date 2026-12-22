@@ -333,6 +333,69 @@ fn onvif_loopback() {
     assert!(next(2000).unwrap().contains(r#"x="0.6000" y="0.0000""#));
     thread::sleep(ms(100));
     assert!(!shared.lock().unwrap().desk.motor_live);
+    // A new connection turns to the chosen first position, even if the camera answers late, but
+    // not after the user has done something.
+    for touched in [false, true] {
+        let shared = Arc::new(Mutex::new(State {
+            run: true,
+            frame: Some(video::Pic::blank()),
+            ..Default::default()
+        }));
+        {
+            let mut s = shared.lock().unwrap();
+            s.desk.lib.clock = true;
+            s.desk.lib.spots.push(studio::Spot {
+                name: "Kapı".into(),
+                at: (-0.4, 0.1),
+            });
+            s.desk.lib.start = Some(0);
+        }
+        ptz::start(
+            Camera {
+                ip: Ipv4Addr::LOCALHOST,
+                user: "lab".into(),
+                pass: "test_secret".into(),
+                stream: 1,
+                demo: false,
+            },
+            shared.clone(),
+        );
+        let begin = Instant::now();
+        let (mut refused, mut turned) = (0, 0);
+        while begin.elapsed() < ms(if touched { 1500 } else { 9000 }) && turned == 0 {
+            let Ok((mut sock, _)) = server.accept() else {
+                thread::sleep(ms(3));
+                continue;
+            };
+            sock.set_nonblocking(false).unwrap();
+            let mut buf = [0; 4096];
+            let n = sock.read(&mut buf).unwrap();
+            let req = std::str::from_utf8(&buf[..n]).unwrap();
+            let reply = if req.contains(clock) {
+                second.as_str()
+            } else if req.contains(caps) {
+                paths
+            } else if req.contains(prof) {
+                main
+            } else if req.contains("GetStatus") && refused < 1 && !touched {
+                refused += 1;
+                "<r/>"
+            } else {
+                angle
+            };
+            write!(sock, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}", reply.len()).unwrap();
+            if req.contains(prof) && touched {
+                shared.lock().unwrap().desk.used = Some(Instant::now());
+            }
+            if req.contains("AbsoluteMove") {
+                assert!(req.contains(r#"x="-0.4000" y="0.1000""#), "{req}");
+                turned += 1;
+            }
+        }
+        assert_eq!((refused, turned), if touched { (0, 0) } else { (1, 1) });
+        shared.lock().unwrap().run = false;
+        thread::sleep(ms(100));
+    }
 }
 
 /// Uses the saved account and address. Run it only while no other program moves the camera.

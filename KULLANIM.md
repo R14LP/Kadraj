@@ -21,11 +21,11 @@ Yakınlaştırılmış takipte Kadraj art arda gelen karelerin ne kadar kaydığ
 
 ## Konumlar
 
-**Kamera > Konumlar** listesinde kamerayı istediğin yöne çevir, ad yaz ve **Burayı ekle** düğmesine bas. Konumun adına basınca kamera oraya döner. **Bekle** düğmesi o konumu bekleme konumu yapar. Kamera 1, 5 veya 15 dakika kullanılmayınca oraya kendiliğinden döner. Takip açıkken süre, kişi görünmediği sürece sayılır. **Beklemeye dön** düğmesi veya Kısayollar ekranında atadığın tuş hemen döndürür. İstersen bağlantı kapanınca da döner.
+**Kamera > Konumlar** listesinde kamerayı istediğin yöne çevir, ad yaz ve **Burayı ekle** düğmesine bas. Konumun adına basınca kamera oraya döner. **Başla** düğmesi o konumu başlangıç yapar: Kadraj açılıp bağlanınca kamera oraya kendiliğinden döner. Bağlanırken bir yön tuşuna basarsan veya takibi açarsan dönmez. Yayın kopup kendiliğinden geri gelirse de dönmez. **Bekle** düğmesi o konumu bekleme konumu yapar. Kamera 1, 5 veya 15 dakika kullanılmayınca oraya kendiliğinden döner. Takip açıkken süre, kişi görünmediği sürece sayılır. **Beklemeye dön** düğmesi veya Kısayollar ekranında atadığın tuş hemen döndürür. İstersen bağlantı kapanınca da döner.
 
 ## Kamera ayarları
 
-**Tarih ve saat** kapalıyken Kadraj, kameranın görüntüye yazdığı tarihi bağlanınca siler. **Tapo yazısı** kapalıyken köşedeki logo önizleme, sanal kamera, fotoğraf ve kayıttan çıkarılır. Logonun altı çevresindeki görüntüyle doldurulur, kameranın kendisinde logo açık kalır. Gece modu ve kamerayı kapatma için Tapo uygulamasına girdiğin TP-Link hesabının şifresi gerekir, çünkü C211 bunları ONVIF ile sunmaz. Bu, kamera hesabının şifresi değildir. Google veya Apple ile giriyorsan önce Tapo uygulamasında bir şifre belirle. Şifre ağa gönderilmez ve `hesap.dat` içinde şifreli tutulur. Yanlış şifre yeniden denenmez, çünkü kamera girişi bir süre kilitleyebilir. Bu bölüm gerçek kamerada henüz denenmedi. Kapalı kamera görüntü vermez, bağlantı ekranındaki **Kapalı kamerayı aç** düğmesi onu açar.
+**Tarih ve saat** kapalıyken Kadraj, kameranın görüntüye yazdığı tarihi bağlanınca siler. **Tapo yazısı** kapalıyken köşedeki logo önizleme, sanal kamera, fotoğraf ve kayıttan çıkarılır. Logonun altı çevresindeki görüntüyle doldurulur, kameranın kendisinde logo açık kalır. Gece modu ve kamerayı kapatma için Tapo uygulamasına girdiğin TP-Link hesabının şifresi gerekir, çünkü C211 bunları ONVIF ile sunmaz. Bu, kamera hesabının şifresi değildir. Google veya Apple ile giriyorsan önce Tapo uygulamasında bir şifre belirle. Şifre ağa gönderilmez ve `hesap.dat` içinde şifreli tutulur. Yanlış şifre yeniden denenmez, çünkü kamera girişi bir süre kilitleyebilir. Kapalı kamera görüntü vermez, bağlantı ekranındaki **Kapalı kamerayı aç** düğmesi onu açar.
 
 ## Bağlantı koparsa
 
@@ -75,7 +75,7 @@ Kamera hesabı Kadraj.exe yanındaki `hesap.dat` dosyasında, Windows (DPAPI) il
 
 Rust x64 (GNU veya MSVC) ile proje klasöründe `cargo build --release --locked` ve `cargo test --release --locked` çalıştırılabilir. Exe simgesi için GNU ile `windres`, MSVC ile Windows SDK gerekir. Bulunamazsa exe simgesiz derlenir. Derlediğin exe'yi modeller ve onnxruntime.dll ile aynı klasöre koy. Testler için FFmpeg, boş bir yerel TCP 2020 portu ve kapalı sanal kamera gerekir.
 
-38 testin tamamı 22 Aralık 2026’da Windows’ta geçti. Yeniden bağlanma, kayıt ve hata mesajları Linux’ta derlenen bir test sürümünde, yerel RTSP test sunucusuyla 2304 × 1296 akışta denendi. Motor ve kişi takibi 22 Aralık 2026’da gerçek C211 ile denendi: 63 saniyede motor hatası olmadı, kişi beş kez görüntüden çıktı ve beşinde de yeniden bulundu. Yüz takibi yeni yöntemle denenmedi. Discord ve Escom görüşmeleri henüz denenmedi.
+40 testin tamamı 22 Aralık 2026’da Windows’ta geçti. Yeniden bağlanma, kayıt ve hata mesajları Linux’ta derlenen bir test sürümünde, yerel RTSP test sunucusuyla 2304 × 1296 akışta denendi. Motor ve kişi takibi 22 Aralık 2026’da gerçek C211 ile denendi: 63 saniyede motor hatası olmadı, kişi beş kez görüntüden çıktı ve beşinde de yeniden bulundu. Yüz takibi yeni yöntemle denenmedi. Discord ve Escom görüşmeleri henüz denenmedi.
 
 - Kamera ayarlarının giriş yöntemi [pytapo](https://github.com/JurajNyiri/pytapo) ve [tapo-v4-protocol](https://github.com/freeKC/tapo-v4-protocol) projelerinden (MIT) uyarlandı.
 - [TP-Link RTSP ve ONVIF rehberi](https://www.tp-link.com/us/support/faq/2680/)

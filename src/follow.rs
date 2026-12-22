@@ -18,6 +18,8 @@ pub const PACE: Point = (0.22, 0.7);
 pub struct Aim {
     pub at: Point,
     pub speed: Point,
+    /// How far past the person the camera should turn.
+    pub ahead: f32,
     pub active: [bool; 2],
     /// While searching, a slower turn gives sharper pictures.
     pub search: bool,
@@ -51,9 +53,8 @@ impl Drive {
         };
         let mut to = self.goal.unwrap_or(pose);
         if a.active[0] {
-            // Meet a walking person where they will be when the camera arrives.
-            let time = ((a.at.0 - pose.0).abs() / PACE.0 + 0.1).min(0.8);
-            to.0 = a.at.0 + a.speed.0 * time;
+            // To where the person really was seen. A new picture moves the target on anyway.
+            to.0 = a.at.0 + a.ahead;
         }
         if a.active[1] {
             to.1 = a.at.1;
@@ -65,18 +66,87 @@ impl Drive {
             self.mark = Some((now, pose));
         }
         let stuck = age(now, since) > 0.8 && self.goal.is_some_and(|g| !near(g, pose));
-        // A turn on the way is adjusted freely. From rest, a tiny correction is not worth a start.
+        // A turn on the way is adjusted freely. From rest, a tiny correction is not worth a start,
+        // and behind a walking person a few longer turns are calmer than many short ones.
+        let start = if a.speed.0 == 0. { 0.03 } else { 0.06 };
         let known = match self.goal {
             Some(g) if !near(g, pose) => near(g, to),
-            _ => (to.0 - pose.0).abs() < 0.03 && (to.1 - pose.1).abs() < 0.05,
+            _ => (to.0 - pose.0).abs() < start && (to.1 - pose.1).abs() < 0.05,
         };
         if (known && !stuck) || self.sent.is_some_and(|t| age(now, t) < 0.15) {
             return Order::Keep;
+        }
+        // Slightly past the person: stopping is enough. Turning back and forth would shake.
+        if let Some(g) = self.goal.filter(|g| !near(*g, pose)) {
+            let back = (g.0 - pose.0) * (to.0 - pose.0) < 0.;
+            if back && (to.0 - pose.0).abs() < 0.04 && (to.1 - pose.1).abs() < 0.08 {
+                self.goal = None;
+                self.sent = Some(now);
+                return Order::Stop;
+            }
         }
         self.goal = Some(to);
         self.sent = Some(now);
         self.mark = Some((now, pose));
         Order::Go(to)
+    }
+}
+/// Completes the angle reports. The camera sometimes gives none for half a second while it
+/// turns. An old angle would put the person in a wrong place and turn the camera back, so the
+/// gap is filled from the last order and the steady speed of the motor.
+#[derive(Debug, Default)]
+pub struct Guide {
+    plan: Option<(Instant, Point)>,
+    real: Option<Instant>,
+}
+impl Guide {
+    pub fn report(&mut self, list: &mut VecDeque<(Instant, Point)>, t: Instant, p: Point) {
+        if self.real.is_some_and(|r| r >= t) {
+            return;
+        }
+        // The report replaces everything that was only calculated since then.
+        while list.back().is_some_and(|l| l.0 >= t) {
+            list.pop_back();
+        }
+        list.push_back((t, p));
+        self.real = Some(t);
+        while list.len() > 80 {
+            list.pop_front();
+        }
+    }
+    pub fn fill(&self, list: &mut VecDeque<(Instant, Point)>, now: Instant) {
+        let Some(&(t, p)) = list.back() else { return };
+        let wait = if self.real == Some(t) { 0.1 } else { 0.03 };
+        if age(now, t) < wait {
+            return;
+        }
+        let mut p = p;
+        if let Some((sent, goal)) = self.plan {
+            // The motor turns first and tilts afterwards.
+            let mut left = age(now, t.max(sent));
+            let go = |from: &mut f32, to: f32, pace: f32, left: &mut f32| {
+                let d = to - *from;
+                let time = (d.abs() / pace).min(*left);
+                *from += d.signum() * pace * time;
+                *left -= time;
+            };
+            go(&mut p.0, goal.0, PACE.0, &mut left);
+            go(&mut p.1, goal.1, PACE.1, &mut left);
+        }
+        list.push_back((now, p));
+    }
+    /// `pose` is where the camera was when it got the order.
+    pub fn order(&mut self, order: Order, pose: Point, now: Instant) {
+        match order {
+            Order::Keep => {}
+            Order::Stop => self.plan = None,
+            Order::Go(to) => {
+                // Only a resting motor needs time to start. A turning one just changes its goal.
+                let turning = self.plan.is_some_and(|p| !near(p.1, pose));
+                let from = if turning { now } else { now + ms(60) };
+                self.plan = Some((from, to));
+            }
+        }
     }
 }
 /// The camera angle at which a picture point would be in the center, and back.
@@ -202,6 +272,8 @@ pub struct Follow {
     born: Option<Instant>,
     /// Where the person was during the last moments, in pan units.
     path: VecDeque<(Instant, f32)>,
+    /// In how many pictures the person kept walking.
+    even: u8,
 }
 fn signs(flip: (bool, bool)) -> Point {
     // Pan grows to the left on this camera, tilt grows upward.
@@ -242,7 +314,7 @@ impl Follow {
         let k = signs(flip);
         let z = place(at, pose, flip);
         self.path.push_back((t, z.0));
-        while self.path.front().is_some_and(|p| age(t, p.0) > 1.) {
+        while self.path.front().is_some_and(|p| age(t, p.0) > 1.5) {
             self.path.pop_front();
         }
         // Which way the person would leave the picture, in pan direction.
@@ -265,23 +337,16 @@ impl Follow {
             return;
         };
         let dt = dt.max(0.02);
-        let track = |w: f32, v: &mut f32, z: f32, limit: f32| {
-            let guess = w + *v * dt;
-            let r = z - guess;
-            if r.abs() > limit {
-                *v = 0.;
-                return z;
-            }
-            *v = (*v + (0.2 * r / dt).clamp(-0.1, 0.1)).clamp(-0.45, 0.45);
-            guess + 0.6 * r
-        };
         self.level += (z.1 - self.level) * 0.01;
-        let mut v = self.speed;
-        self.place = Some((
-            track(w.0, &mut v.0, z.0, 0.3),
-            track(w.1, &mut v.1, z.1, 0.6),
-        ));
-        self.speed = v;
+        // The speed serves only to find a lost person. In the place it would run past them.
+        let r = z.0 - (w.0 + self.speed.0 * dt);
+        self.speed.0 = if r.abs() > 0.3 {
+            0.
+        } else {
+            (self.speed.0 + (0.2 * r / dt).clamp(-0.1, 0.1)).clamp(-0.45, 0.45)
+        };
+        let blend = |w: f32, z: f32| w + (z - w) * 0.7;
+        self.place = Some((blend(w.0, z.0), blend(w.1, z.1)));
         self.seen = Some(t);
         self.search = None;
     }
@@ -304,6 +369,30 @@ impl Follow {
             v.min(0.45) * late.signum()
         }
     }
+    /// How far to aim past a person who keeps walking, so the camera does not start again for
+    /// every step. After a short move it would only mean turning back when they stop.
+    fn ahead(&self) -> f32 {
+        let Some(&(now, z)) = self.path.back() else {
+            return 0.;
+        };
+        let (mut to, mut way, mut most, mut least) = (z, 0f32, 0f32, f32::MAX);
+        for s in [0.4, 0.8, 1.2] {
+            let Some(p) = self.path.iter().rev().find(|p| age(now, p.0) >= s) else {
+                return 0.;
+            };
+            let part = to - p.1;
+            if part.abs() < STILL * 0.4 || part * way < 0. {
+                return 0.;
+            }
+            (to, way) = (p.1, way + part);
+            (most, least) = (most.max(part.abs()), least.min(part.abs()));
+        }
+        // An even pace, not a person who just started or is about to stop.
+        if least < most * 0.4 {
+            return 0.;
+        }
+        (way / 1.2 * 0.5).clamp(-0.045, 0.045)
+    }
     /// Where the person is now and whether the camera should turn. `rest` is the waiting
     /// position and the seconds without a person after which the camera goes there.
     pub fn aim(
@@ -318,6 +407,7 @@ impl Follow {
             return Some(Aim {
                 at,
                 speed: (0., 0.),
+                ahead: 0.,
                 active: [true; 2],
                 search: true,
             });
@@ -328,7 +418,11 @@ impl Follow {
             return Some(self.look_for(now, w));
         }
         let v = self.walk();
-        let at = (w.0 + v * gone, w.1);
+        let at = w;
+        // At the end of a step aside one picture can still look like a lasting walk.
+        let ahead = self.ahead();
+        self.even = if ahead == 0. { self.even.saturating_sub(2) } else { (self.even + 1).min(8) };
+        let ahead = if self.even >= 3 { ahead } else { 0. };
         // Tilt starts later than pan, but always well before the person leaves the picture.
         let limits = [
             threshold / GAIN.0,
@@ -358,6 +452,7 @@ impl Follow {
         Some(Aim {
             at,
             speed: (v, 0.),
+            ahead,
             active: self.moving,
             search: false,
         })
@@ -396,6 +491,7 @@ impl Follow {
             // Up close the camera may point far up or down. Search at the usual height.
             at: (x.clamp(-1., 1.), self.level),
             speed: (0., 0.),
+            ahead: 0.,
             active: [turn, t > 1.5 && (self.level - w.1).abs() > 0.15],
             search: true,
         }
@@ -406,7 +502,7 @@ mod sim {
     use super::*;
     /// A camera with the measured speed and delays, watching a person on a given path.
     fn run(path: impl Fn(f32) -> f32, seconds: f32) -> Vec<(f32, f32, f32, bool, f32)> {
-        run_with(path, seconds, 0)
+        run_with(path, seconds, 0, (0.135, false, true))
     }
     /// `miss` is the share of pictures in percent where the detector finds nothing.
     /// Returns time, picture position, pan, visibility and motor speed.
@@ -414,11 +510,14 @@ mod sim {
         path: impl Fn(f32) -> f32,
         seconds: f32,
         miss: usize,
+        // Threshold, half-second gaps in the angle reports, and whether they are filled.
+        (threshold, gaps, fill): (f32, bool, bool),
     ) -> Vec<(f32, f32, f32, bool, f32)> {
         let t0 = Instant::now();
         let at = |t: f32| t0 + Duration::from_secs_f32(t);
         let (mut pan, mut speed, mut goal) = (0f32, 0f32, None::<f32>);
         let mut poses = VecDeque::new();
+        let mut guide = Guide::default();
         let mut real = Vec::new();
         let mut orders: VecDeque<(f32, Option<f32>)> = VecDeque::new();
         let (mut f, mut d) = (Follow::default(), Drive::default());
@@ -436,7 +535,9 @@ mod sim {
             pan += speed * dt;
             real.push(pan);
             if n % 9 == 0 {
-                poses.push_back((at(t), (pan, 0.)));
+                if !gaps || t % 1.3 > 0.5 {
+                    guide.report(&mut poses, at(t), (pan, 0.));
+                }
             }
             let person = path(t - 1.);
             if n % 13 == 0 && n > 40 {
@@ -449,11 +550,16 @@ mod sim {
                     let pose = pose_at(&poses, at(shot)).unwrap();
                     f.saw(at(shot), (x + noise * 0.03, 0.5), pose, (false, false));
                 }
-                aim = f.aim(at(t), poses.back().unwrap().1, 0.135, None);
+                aim = f.aim(at(t), poses.back().unwrap().1, threshold, None);
             }
             if n % 3 == 0 {
-                let p = poses.back().unwrap();
-                match d.step(at(t), p.1, aim) {
+                if fill {
+                    guide.fill(&mut poses, at(t));
+                }
+                let Some(p) = poses.back() else { continue };
+                let order = d.step(at(t), p.1, aim);
+                guide.order(order, p.1, at(t));
+                match order {
                     Order::Keep => {}
                     Order::Stop => orders.push_back((t + 0.07, None)),
                     Order::Go(p) => orders.push_back((t + 0.07, Some(p.0))),
@@ -532,6 +638,31 @@ mod sim {
             assert!((log.last().unwrap().1 - 0.5).abs() < 0.06);
             assert!(starts(&log) <= 2, "{}", starts(&log));
         }
+    }
+    #[test]
+    fn gaps_in_the_reports_do_not_turn_the_camera_back() {
+        // Fast mode: the person moves aside, waits and goes back.
+        let path = |t: f32| match t % 6. {
+            t if t < 1. => 0.,
+            t if t < 1.8 => (t - 1.) * 0.2,
+            t if t < 4. => 0.16,
+            t if t < 4.8 => 0.16 - (t - 4.) * 0.2,
+            _ => 0.,
+        };
+        let turns = |fill: bool| {
+            let log = run_with(path, 18., 0, (0.12, true, fill));
+            let mut last = 0f32;
+            let mut n = 0;
+            for l in log.iter().filter(|l| l.4.abs() > 0.03) {
+                n += (last * l.4 < 0.) as usize;
+                last = l.4;
+            }
+            n
+        };
+        let (with, without) = (turns(true), turns(false));
+        eprintln!("bosluklu aci: yon degisimi {with}, onceki yontem {without}");
+        // The path itself has five changes of direction.
+        assert!(with <= 6 && without > with, "{with} {without}");
     }
     #[test]
     fn a_slow_walk_needs_few_moves() {
@@ -650,6 +781,7 @@ mod sim {
             },
             12.,
             50,
+            (0.135, false, true),
         );
         let end: Vec<_> = log.iter().filter(|l| l.0 > 8.).collect();
         assert!(end.iter().all(|l| (l.1 - 0.5).abs() < 0.1), "{:?}", end[0]);

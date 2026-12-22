@@ -109,6 +109,8 @@ pub struct Library {
     pub spots: Vec<Spot>,
     /// The spot where the camera waits, and after how many idle seconds it goes there.
     pub home: Option<usize>,
+    /// The spot to which the camera turns after connecting.
+    pub start: Option<usize>,
     pub idle: u64,
     pub home_exit: bool,
     pub fast: bool,
@@ -136,6 +138,7 @@ impl Default for Library {
             flip_y: false,
             spots: Vec::new(),
             home: None,
+            start: None,
             idle: 0,
             home_exit: false,
             fast: false,
@@ -203,6 +206,10 @@ impl State {
     pub fn home(&self) -> Option<Point> {
         let l = &self.desk.lib;
         Some(l.spots.get(l.home?)?.at)
+    }
+    pub fn start(&self) -> Option<Point> {
+        let l = &self.desk.lib;
+        Some(l.spots.get(l.start?)?.at)
     }
     /// The waiting position and the idle seconds before the camera goes there by itself.
     pub fn rest(&self) -> Option<(Point, f32)> {

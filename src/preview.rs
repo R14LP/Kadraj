@@ -22,11 +22,11 @@ impl Preview {
                     glow::VERTEX_SHADER,
                     r#"#version 140
  out vec2 uv;
- uniform vec3 crop;
+ uniform vec4 crop;
  void main(){
  vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);
  gl_Position=vec4(p*2.-1.,0.,1.);
- uv=crop.xy+(vec2(p.x,1.-p.y)-0.5)*crop.z;
+ uv=crop.xy+(vec2(p.x,1.-p.y)-0.5)*crop.zw;
  }"#,
                 ),
                 (
@@ -96,10 +96,12 @@ impl Preview {
     pub fn draw(
         this: Arc<Mutex<Self>>,
         rect: egui::Rect,
+        clip: egui::Rect,
         pic: video::Pic,
         center: Point,
         zoom: f32,
     ) -> egui::PaintCallback {
+        let (rect, center, size) = visible(rect, clip, center, zoom);
         egui::PaintCallback {
             rect,
             callback: Arc::new(CallbackFn::new(move |_, p| {
@@ -147,11 +149,12 @@ impl Preview {
                             gl.generate_mipmap(glow::TEXTURE_2D);
                         }
                     }
-                    gl.uniform_3_f32(
+                    gl.uniform_4_f32(
                         gl.get_uniform_location(preview.program, "crop").as_ref(),
                         center.0,
                         center.1,
-                        zoom.recip(),
+                        size.0,
+                        size.1,
                     );
                     gl.draw_arrays(glow::TRIANGLES, 0, 3);
                     gl.bind_texture(glow::TEXTURE_2D, None);
@@ -173,5 +176,114 @@ impl Preview {
                 gl.delete_texture(t);
             }
         }
+    }
+}
+/// The part of the preview that is on the screen, and the part of the picture that belongs there.
+/// OpenGL gets only this part: a rectangle that starts above the window would be squeezed into it.
+fn visible(rect: egui::Rect, clip: egui::Rect, center: Point, zoom: f32) -> (egui::Rect, Point, Point) {
+    let part = rect.intersect(clip);
+    if !part.is_positive() {
+        return (rect, center, (zoom.recip(), zoom.recip()));
+    }
+    let size = (part.width() / rect.width(), part.height() / rect.height());
+    let off = (part.center() - rect.center()) / rect.size();
+    (
+        part,
+        (center.0 + off.x / zoom, center.1 + off.y / zoom),
+        (size.0 / zoom, size.1 / zoom),
+    )
+}
+#[test]
+fn scrolled_preview_keeps_its_shape() {
+    let clip = egui::Rect::from_min_max(egui::pos2(0., 100.), egui::pos2(1000., 900.));
+    let rect = |top: f32| egui::Rect::from_min_size(egui::pos2(20., top), egui::vec2(800., 450.));
+    let (r, c, s) = visible(rect(120.), clip, (0.4, 0.6), 2.);
+    assert_eq!((r, c, s), (rect(120.), (0.4, 0.6), (0.5, 0.5)));
+    // Scrolled by 220: the upper 200 points are hidden.
+    let (r, c, s) = visible(rect(-100.), clip, (0.5, 0.5), 1.);
+    assert_eq!((r.top(), r.bottom()), (100., 350.));
+    // Points per picture height stay the same, and the lower border shows the lower border.
+    assert!((r.height() / s.1 - 450.).abs() < 0.01);
+    assert!((c.1 + s.1 / 2. - 1.).abs() < 0.001 && s.0 == 1.);
+}
+/// Draws with the real graphics driver and reads the pixels of the window back.
+#[test]
+#[ignore = "Opens a small window for a moment"]
+fn draws_scrolled_picture() {
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    struct Probe {
+        gpu: Arc<Mutex<Preview>>,
+        pic: video::Pic,
+        top: f32,
+        seen: Arc<Mutex<Vec<(f32, u8)>>>,
+        asked: bool,
+    }
+    impl eframe::App for Probe {
+        fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                let rect = egui::Rect::from_min_size(egui::pos2(20., self.top), egui::vec2(320., 180.));
+                let clip = ui.clip_rect().intersect(ctx.screen_rect());
+                let (gpu, pic) = (self.gpu.clone(), self.pic.clone());
+                ui.painter().add(Preview::draw(gpu, rect, clip, pic, (0.5, 0.5), 1.));
+            });
+            let shot = ctx.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    _ => None,
+                })
+            });
+            if let Some(image) = shot {
+                let k = ctx.pixels_per_point();
+                *self.seen.lock().unwrap() = (0..18)
+                    .map(|i| i as f32 * 10. + 5.)
+                    .filter(|y| self.top + y > 1.)
+                    .map(|y| {
+                        let at = ((180. * k) as usize, ((self.top + y) * k) as usize);
+                        (y / 180., image[at].r())
+                    })
+                    .collect();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if !self.asked {
+                self.asked = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            }
+            ctx.request_repaint();
+        }
+    }
+    // Black at the top, white at the bottom.
+    let (w, h) = (320, 180);
+    let mut data = vec![128u8; w * h * 3 / 2];
+    for y in 0..h {
+        data[y * w..][..w].fill(16 + (y * 219 / h) as u8);
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let out = seen.clone();
+    eframe::run_native(
+        "Kadraj test",
+        eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([360., 240.])
+                .with_active(false),
+            event_loop_builder: Some(Box::new(|b| {
+                b.with_any_thread(true);
+            })),
+            ..Default::default()
+        },
+        Box::new(move |cc| {
+            Ok(Box::new(Probe {
+                gpu: Arc::new(Mutex::new(Preview::new(cc.gl.as_ref().unwrap())?)),
+                pic: video::Pic::new(w, h, data),
+                top: std::env::var("KADRAJ_UST").map_or(-100., |v| v.parse().unwrap()),
+                seen: out,
+                asked: false,
+            }))
+        }),
+    )
+    .unwrap();
+    let seen = seen.lock().unwrap();
+    eprintln!("{seen:?}");
+    assert!(seen.len() >= 8);
+    for &(part, v) in seen.iter() {
+        assert!((v as f32 / 255. - part).abs() < 0.03, "{part}: {v}");
     }
 }

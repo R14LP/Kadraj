@@ -30,6 +30,9 @@ hkdf="0.12"
 pbkdf2="0.12"
 md-5="0.10"
 
+[dev-dependencies]
+winit={version="0.30",default-features=false}
+
 [profile.release]
 strip=true
 

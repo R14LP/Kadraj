@@ -178,7 +178,7 @@ pub fn start(sh: Shared) {
                 }
                 if let Some(&(_, pose)) = s.pose.back() {
                     let limit = s.desk.lib.threshold.clamp(0.06, 0.35);
-                    let limit = if s.desk.lib.fast { limit.min(0.1) } else { limit };
+                    let limit = if s.desk.lib.fast { limit.min(0.12) } else { limit };
                     let rest = s.rest();
                     s.aim = follow.aim(Instant::now(), pose, limit, rest);
                     let (aim, goal, late) =

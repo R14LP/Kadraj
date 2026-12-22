@@ -514,7 +514,7 @@ fn render(shared: Shared, ctx: egui::Context, frames: std::sync::mpsc::Receiver<
                 s.desk.record,
                 s.desk.preview_off,
                 private,
-                (s.mode != 0).then_some(if s.desk.lib.fast { 12. } else { 7. }),
+                (s.mode != 0).then_some(if s.desk.lib.fast { 9. } else { 7. }),
                 (s.mode != 0 && s.motor).then(|| {
                     let flip = (s.desk.lib.flip_x, s.desk.lib.flip_y);
                     let range = if s.precise {

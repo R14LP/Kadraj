@@ -627,7 +627,14 @@ impl App {
             if ui.is_rect_visible(rect) {
                 if let Some(gpu) = &self.gpu {
                     ui.painter()
-                        .add(preview::Preview::draw(gpu.clone(), rect, data, (x, y), z));
+                        .add(preview::Preview::draw(
+                            gpu.clone(),
+                            rect,
+                            ui.clip_rect().intersect(ui.ctx().screen_rect()),
+                            data,
+                            (x, y),
+                            z,
+                        ));
                 } else {
                     if self
                         .previous
@@ -771,7 +778,7 @@ impl App {
                     let w = ui.available_width();
                     ui.horizontal(|ui| {
                         ui.label(text("Zoom", 16., TEXT).strong());
-                        ui.label(text(&format!("{:.2}×", s.current_zoom), 16., GREEN).monospace());
+                        ui.label(text(&format!("{:.2}×", s.zoom), 16., GREEN).monospace());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             for i in (6..10).rev() {
                                 if btn(ui, LABELS[i], 49., 30., s.zoom == PRESETS[i - 6]).clicked()
@@ -1137,24 +1144,36 @@ fn spots(ui: &mut Ui, s: &mut State, name: &mut String, live: bool) {
     for (i, spot) in lib.spots.iter().enumerate() {
         ui.horizontal(|ui| {
             let home = lib.home == Some(i);
-            let label: String = spot.name.chars().take(18).collect();
-            if btn(ui, &label, 138., 30., false).on_hover_text("Bu konuma git").clicked() {
+            let label: String = spot.name.chars().take(11).collect();
+            if btn(ui, &label, 94., 30., false).on_hover_text(format!("{}  ·  Bu konuma git", spot.name)).clicked() {
                 go = Some(spot.at);
             }
-            if btn(ui, "Bekle", 58., 30., home)
+            let start = lib.start == Some(i);
+            if btn(ui, "Başla", 54., 30., start)
+                .on_hover_text("Bağlanınca kamera buraya döner")
+                .clicked()
+            {
+                lib.start = (!start).then_some(i);
+            }
+            if btn(ui, "Bekle", 54., 30., home)
                 .on_hover_text("Kamera boşta kalınca burada bekler")
                 .clicked()
             {
                 lib.home = (!home).then_some(i);
             }
-            if btn(ui, "×", 30., 30., false).on_hover_text("Konumu sil").clicked() {
+            if btn(ui, "×", 28., 30., false).on_hover_text("Konumu sil").clicked() {
                 gone = Some(i);
             }
         });
     }
+    if !lib.spots.is_empty() {
+        ui.small("Başla: uygulama bağlanınca buraya döner. Bekle: kullanılmayınca burada durur.");
+    }
     if let Some(i) = gone {
         lib.spots.remove(i);
-        lib.home = lib.home.filter(|&h| h != i).map(|h| h - (h > i) as usize);
+        for mark in [&mut lib.home, &mut lib.start] {
+            *mark = mark.filter(|&h| h != i).map(|h| h - (h > i) as usize);
+        }
     }
     ui.add_enabled_ui(live && s.precise, |ui| {
         ui.horizontal(|ui| {
