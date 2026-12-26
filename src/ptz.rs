@@ -650,14 +650,23 @@ impl Chase {
         let Some(pose) = pose else {
             return Ok(());
         };
-        let order = self.drive.step(Instant::now(), pose, aim);
-        self.guide.order(order, pose, Instant::now());
-        motor.sh.lock().unwrap().goal = self.drive.goal;
+        let now = Instant::now();
+        let order = self.drive.step(now, pose, 0., aim);
+        let speed = self.drive.speed();
+        self.guide.velocity(speed);
+        motor.sh.lock().unwrap().goal = (speed != (0., 0.)).then_some(speed);
         match order {
             follow::Order::Keep => Ok(()),
             follow::Order::Stop => motor.halt(),
-            // Ends at the target even if the app or the network fails.
-            follow::Order::Go(to) => motor.turn(to),
+            // Proportional velocity move with a 2-second safety timeout to avoid mid-turn renewals.
+            follow::Order::Move((x, y)) => motor
+                .send(
+                    "ContinuousMove",
+                    &format!(
+                        r#"<t:Velocity><tt:PanTilt x="{x}" y="{y}"/></t:Velocity><t:Timeout>PT2S</t:Timeout>"#
+                    ),
+                )
+                .map(|_| ()),
         }
     }
 }

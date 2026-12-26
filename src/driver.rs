@@ -31,7 +31,7 @@ fn libraries(vdf: &str) -> Vec<PathBuf> {
         .collect()
 }
 /// The script that registers the virtual camera, from the OBS or the Steam installation.
-fn installer() -> Option<PathBuf> {
+pub fn installer() -> Option<PathBuf> {
     const STEAM: &str = r"C:\Program Files (x86)\Steam";
     let vdf = Path::new(STEAM).join(r"steamapps\libraryfolders.vdf");
     let mut steam = libraries(&std::fs::read_to_string(vdf).unwrap_or_default());
@@ -43,6 +43,21 @@ fn installer() -> Option<PathBuf> {
         .flat_map(|p| [r"core\win-dshow\data", r"data\obs-plugins\win-dshow"].map(|d| p.join(d)))
         .map(|p| p.join("virtualcam-install.bat"))
         .find(|p| p.is_file())
+}
+pub fn run_installer(script: &Path) {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let path: Vec<_> = script.to_string_lossy().encode_utf16().chain([0]).collect();
+    let verb: Vec<_> = "runas\0".encode_utf16().collect();
+    unsafe {
+        ShellExecuteW(
+            ptr::null_mut(),
+            verb.as_ptr(),
+            path.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            1,
+        );
+    }
 }
 pub fn installed() -> bool {
     registry(
@@ -60,19 +75,7 @@ pub fn guide(ui: &mut eframe::egui::Ui) {
         if let Some(script) = installer() {
             ui.small("Bu düğme OBS’nin sanal kamera kurulum aracını yönetici izniyle açar. Sonra görüşme uygulamanı yeniden başlat.");
             if ui.button("OBS sanal kamerayı onar").clicked() {
-                use windows_sys::Win32::UI::Shell::ShellExecuteW;
-                let path: Vec<_> = script.to_string_lossy().encode_utf16().chain([0]).collect();
-                let verb: Vec<_> = "runas\0".encode_utf16().collect();
-                unsafe {
-                    ShellExecuteW(
-                        ptr::null_mut(),
-                        verb.as_ptr(),
-                        path.as_ptr(),
-                        ptr::null(),
-                        ptr::null(),
-                        1,
-                    );
-                }
+                run_installer(&script);
             }
         } else {
             ui.label("OBS Studio’yu obsproject.com adresinden kur, sonra bu pencereyi yeniden aç.");

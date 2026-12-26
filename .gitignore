@@ -1,5 +1,6 @@
 # Derleme çıktıları
 /target/
+/Yayin/
 *.exe
 
 # Kişisel veriler: kamera hesabı, ayarlar, çekilen görüntüler

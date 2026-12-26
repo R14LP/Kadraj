@@ -70,6 +70,7 @@ fn ui() {
     let mut app = ui::App::new(&ctx);
     let out = ctx.run(Default::default(), |cx| {
         egui::CentralPanel::default().show(cx, |ui| {
+            app.onboard(ui);
             app.setup(ui);
             app.studio(ui);
         });

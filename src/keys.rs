@@ -1,6 +1,6 @@
 use super::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-pub const N: usize = 25;
+pub const N: usize = 26;
 pub const LABELS: [&str; N] = [
     "Sol",
     "Sağ",
@@ -27,6 +27,7 @@ pub const LABELS: [&str; N] = [
     "Ortala",
     "Aynala",
     "Bekleme konumu",
+    "Önizleme aç/kapa",
 ];
 pub const PRESETS: [f32; 4] = [1., 2., 5., 10.];
 #[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -161,7 +162,7 @@ pub struct Controls {
 }
 pub const ARROWS: [Point; 4] = [(-0.5, 0.), (0.5, 0.), (0., 0.5), (0., -0.5)];
 pub fn act(s: &mut State, i: usize) {
-    if s.desk.leaving.is_some() || (s.desk.privacy && !matches!(i, 18 | 21)) {
+    if s.desk.leaving.is_some() || (s.desk.privacy && !matches!(i, 18 | 21 | 25)) {
         return;
     }
     if i < 10 {
@@ -196,6 +197,7 @@ pub fn act(s: &mut State, i: usize) {
             s.manual();
         }
         24 => s.go_home(),
+        25 => s.desk.preview_off = !s.desk.preview_off,
         _ => {}
     }
 }

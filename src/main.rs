@@ -14,8 +14,10 @@ fn icon() -> egui::IconData {
     }
 }
 mod obs;
+mod onboard;
 mod preview;
 mod ptz;
+mod stamp;
 mod tapo;
 mod track;
 mod tray;
@@ -37,8 +39,39 @@ type Point = (f32, f32);
 fn ms(v: u64) -> Duration {
     Duration::from_millis(v)
 }
-fn file(n: &str) -> PathBuf {
+/// Read-only bundled asset next to `Kadraj.exe` (DLLs, ONNX models, bundled FFmpeg).
+fn asset(n: &str) -> PathBuf {
     let p = std::env::current_exe().unwrap().with_file_name(n);
+    if cfg!(test) && !p.exists() {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(n)
+    } else {
+        p
+    }
+}
+/// Writable user data path (`ayarlar.json`, `hesap.dat`, logs, `Medya`).
+/// Portable next to `Kadraj.exe` in normal folders; automatically switches to
+/// `%LOCALAPPDATA%\Kadraj` when installed inside a read-only folder (MSIX / Program Files).
+fn file(n: &str) -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let dir = DIR.get_or_init(|| {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let low = exe_dir.to_string_lossy().to_ascii_lowercase();
+        let readonly_install = low.contains("\\windowsapps\\")
+            || low.contains("\\program files\\")
+            || low.contains("\\program files (x86)\\");
+        if !cfg!(test) && readonly_install {
+            if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+                let d = PathBuf::from(local).join("Kadraj");
+                let _ = std::fs::create_dir_all(&d);
+                return d;
+            }
+        }
+        exe_dir
+    });
+    let p = dir.join(n);
     if cfg!(test) && !p.exists() {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(n)
     } else {
@@ -147,7 +180,7 @@ fn main() -> eframe::Result<()> {
             viewport: egui::ViewportBuilder::default()
                 .with_icon(icon())
                 .with_inner_size([1140., 808.])
-                .with_min_inner_size([850., 560.]),
+                .with_min_inner_size([960., 680.]),
             ..Default::default()
         },
         Box::new(|cc| Ok(Box::new(ui::App::with_gl(cc)))),

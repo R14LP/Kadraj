@@ -416,6 +416,21 @@ impl Client {
         self.call("setLensMaskConfig", json!({"lens_mask":{"lens_mask_info":{"enabled":v}}}))
             .map(|_| ())
     }
+    fn track(&mut self) -> Result<bool> {
+        let v = self.call(
+            "getTargetTrackConfig",
+            json!({"target_track":{"name":["target_track_info"]}}),
+        )?;
+        Ok(v["target_track"]["target_track_info"]["enabled"] == "on")
+    }
+    fn set_track(&mut self, on: bool) -> Result<()> {
+        let v = if on { "on" } else { "off" };
+        self.call(
+            "setTargetTrackConfig",
+            json!({"target_track":{"target_track_info":{"enabled":v}}}),
+        )
+        .map(|_| ())
+    }
 }
 const NIGHT: [&str; 3] = ["auto", "on", "off"];
 /// What the window shows and asks for.
@@ -427,8 +442,11 @@ pub struct Cam {
     pub rejected: bool,
     pub night: Option<u8>,
     pub off: bool,
+    /// Built-in on-camera auto-tracking (runs on C211 hardware, 0% PC CPU).
+    pub track: Option<bool>,
     pub want_night: Option<u8>,
     pub want_off: Option<bool>,
+    pub want_track: Option<bool>,
     /// A change is on its way to the camera.
     pub busy: bool,
     /// When the camera was switched on. It needs some seconds until it sends a picture.
@@ -462,26 +480,33 @@ pub fn start(ip: Ipv4Addr, pass: String, open: bool, sh: Shared) {
 fn serve(mut c: Client, sh: &Shared) {
     let mut read: Option<Instant> = None;
     loop {
-        let (night, off) = {
+        let (night, off, track) = {
             let mut s = sh.lock().unwrap();
             if !s.run {
                 return;
             }
             let cam = &mut s.desk.cam;
-            let want = (cam.want_night.take(), cam.want_off.take());
-            cam.busy = want != (None, None);
+            let want = (cam.want_night.take(), cam.want_off.take(), cam.want_track.take());
+            cam.busy = want != (None, None, None);
             want
         };
         // Changes made in the Tapo app show up within a minute.
-        if night.is_none() && off.is_none() && read.is_some_and(|t| t.elapsed() < ms(60_000)) {
+        if night.is_none()
+            && off.is_none()
+            && track.is_none()
+            && read.is_some_and(|t| t.elapsed() < ms(60_000))
+        {
             thread::sleep(ms(100));
             continue;
         }
         read = Some(Instant::now());
         let mut woke = false;
-        let mut work = || -> Result<(Option<u8>, bool)> {
+        let mut work = || -> Result<(Option<u8>, bool, Option<bool>)> {
             if let Some(v) = night {
                 c.set_night(v)?;
+            }
+            if let Some(v) = track {
+                c.set_track(v)?;
             }
             if let Some(v) = off {
                 if c.off()? != v {
@@ -491,7 +516,7 @@ fn serve(mut c: Client, sh: &Shared) {
             }
             // In this order a refused password is tried only once.
             let off = c.off()?;
-            Ok((c.night().ok(), off))
+            Ok((c.night().ok(), off, c.track().ok()))
         };
         let res = work();
         let mut s = sh.lock().unwrap();
@@ -500,9 +525,9 @@ fn serve(mut c: Client, sh: &Shared) {
             s.desk.cam.woke = Some(Instant::now());
         }
         match res {
-            Ok((night, off)) => {
+            Ok((night, off, track)) => {
                 let cam = &mut s.desk.cam;
-                (cam.night, cam.off, cam.known) = (night, off, true);
+                (cam.night, cam.off, cam.track, cam.known) = (night, off, track, true);
                 cam.msg.clear();
                 if off {
                     s.stop_follow();

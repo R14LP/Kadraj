@@ -99,6 +99,60 @@ pub struct Spot {
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct TextOverlay {
+    pub on: bool,
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub size: u32,
+    pub color: [u8; 3],
+    pub bg: bool,
+    pub opacity: f32,
+}
+impl Default for TextOverlay {
+    fn default() -> Self {
+        Self {
+            on: false,
+            text: String::new(),
+            x: 0.04,
+            y: 0.94,
+            size: 36,
+            color: [255, 255, 255],
+            bg: true,
+            opacity: 1.,
+        }
+    }
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImageOverlay {
+    pub on: bool,
+    pub path: String,
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+    pub opacity: f32,
+}
+impl Default for ImageOverlay {
+    fn default() -> Self {
+        Self {
+            on: false,
+            path: String::new(),
+            x: 0.96,
+            y: 0.05,
+            scale: 0.2,
+            opacity: 1.,
+        }
+    }
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Overlay {
+    pub text: TextOverlay,
+    pub image: ImageOverlay,
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Library {
     pub slots: [Slot; 6],
     pub look: Look,
@@ -130,6 +184,10 @@ pub struct Library {
     pub clock: bool,
     /// The mark of the maker in the corner.
     pub logo: bool,
+    /// Preview display scale relative to available studio width/height (0.35..=1.0).
+    pub preview_scale: f32,
+    /// On-camera text and image overlays (shown in preview, virtual cam, photo, recording).
+    pub overlay: Overlay,
 }
 impl Default for Library {
     fn default() -> Self {
@@ -143,8 +201,8 @@ impl Default for Library {
             wheel: true,
             interval: 10,
             step: 140,
-            threshold: 0.135,
-            cadence: 125,
+            threshold: 0.075,
+            cadence: 85,
             delay: 0,
             flip_x: false,
             flip_y: false,
@@ -158,6 +216,8 @@ impl Default for Library {
             fast: false,
             clock: false,
             logo: false,
+            preview_scale: 1.,
+            overlay: Overlay::default(),
         }
     }
 }
@@ -202,6 +262,9 @@ pub struct Desk {
     pub settled: bool,
     /// The camera could not be switched off.
     pub failed: bool,
+    /// Rasterized text and image overlays shared between preview and NV12 output.
+    pub stamp_text: Option<Arc<stamp::Layer>>,
+    pub stamp_image: Option<Arc<stamp::Layer>>,
 }
 impl State {
     pub fn notify(&mut self, t: impl Into<String>) {

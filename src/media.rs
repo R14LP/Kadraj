@@ -25,7 +25,7 @@ fn target(ext: &str) -> Result<PathBuf> {
     )))
 }
 fn encoder() -> Command {
-    let local = file("ffmpeg.exe");
+    let local = asset("ffmpeg.exe");
     let mut cmd = Command::new(if local.is_file() {
         local
     } else {

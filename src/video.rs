@@ -121,7 +121,7 @@ struct Feed<'a> {
 }
 impl Feed<'_> {
     fn decoder(&self, demo: bool, (w, h): (usize, usize)) -> Result<(Decoder, ChildStdin)> {
-        let local = file("ffmpeg.exe");
+        let local = asset("ffmpeg.exe");
         let mut cmd = Command::new(if local.exists() {
             local
         } else {
@@ -494,6 +494,8 @@ fn render(shared: Shared, ctx: egui::Context, frames: std::sync::mpsc::Receiver<
     let mut prev_record = false;
     let mut prev_preview = false;
     let mut sent = Instant::now();
+    let mut stamps = stamp::Cache::default();
+    let mut prev_overlay = studio::Overlay::default();
     loop {
         if matches!(frames.recv_timeout(ms(16)), Err(Disconnected)) {
             break;
@@ -515,6 +517,7 @@ fn render(shared: Shared, ctx: egui::Context, frames: std::sync::mpsc::Receiver<
             quick,
             lock_on,
             came,
+            overlay_cfg,
         ) = {
             let mut s = shared.lock().unwrap();
             if !s.run {
@@ -560,8 +563,8 @@ fn render(shared: Shared, ctx: egui::Context, frames: std::sync::mpsc::Receiver<
                 s.desk.record,
                 s.desk.preview_off,
                 private,
-                (s.mode != 0).then_some(if s.desk.lib.fast { 9. } else { 7. }),
-                (s.mode != 0 && s.motor).then(|| {
+                (s.mode != 0).then_some(if s.desk.lib.fast { 12. } else { 10. }),
+                (s.mode != 0 && s.motor && (s.current_zoom > 1.01 || s.zoom > 1.01)).then(|| {
                     let flip = (s.desk.lib.flip_x, s.desk.lib.flip_y);
                     let range = if s.precise {
                         follow::drift(&s.pose, s.last - follow::VIDEO_LAG, flip)
@@ -572,8 +575,11 @@ fn render(shared: Shared, ctx: egui::Context, frames: std::sync::mpsc::Receiver<
                     (s.sight, range, follow::across(walk, flip))
                 }),
                 s.last,
+                s.desk.lib.overlay.clone(),
             )
         };
+        let (stamps_changed, stamp_text, stamp_image) = stamps.sync(&overlay_cfg);
+        let overlay_changed = stamps_changed || overlay_cfg != prev_overlay;
         let dt = tick.elapsed().as_secs_f32().min(0.08);
         tick = Instant::now();
         let zoom = if snap {
@@ -597,8 +603,7 @@ fn render(shared: Shared, ctx: egui::Context, frames: std::sync::mpsc::Receiver<
             if previous.as_ref().is_none_or(|p| !p.same(&data)) {
                 lock.frame(motion::Small::new(&data), came, range);
             }
-            let k = 1. - (-quick.unwrap_or(7.) * dt).exp();
-            lock.step(center, sight, walk, zoom, k)
+            lock.step(center, sight, walk, zoom, dt, quick.unwrap_or(10.))
         } else {
             lock.reset();
             target
@@ -607,6 +612,7 @@ fn render(shared: Shared, ctx: egui::Context, frames: std::sync::mpsc::Receiver<
         center = bounds((glide(center.0, dest.0), glide(center.1, dest.1)), zoom);
         let changed = previous.as_ref().is_none_or(|p| !p.same(&data)) || look != prev_look;
         if !changed
+            && !overlay_changed
             && zoom == old_zoom
             && center == old
             && cast == camera.is_some()
@@ -622,17 +628,41 @@ fn render(shared: Shared, ctx: egui::Context, frames: std::sync::mpsc::Receiver<
             previous = Some(data);
             prev_look = look;
         }
+        prev_overlay = overlay_cfg.clone();
         let frame = processed.as_ref().unwrap().clone();
         let view = look.map(center);
         let mut output = None;
         if !cast {
             camera = None;
         }
+        let has_stamp = !private && (stamp_image.is_some() || stamp_text.is_some());
         if cast || photo || record {
             // Sources above the output size are reduced here, after the crop.
-            let direct = zoom <= 1. && frame.w == W;
+            let direct = zoom <= 1. && frame.w == W && !has_stamp;
             if !direct {
-                crop(&frame, &mut cropped, zoom, view);
+                if zoom <= 1. && frame.w == W {
+                    cropped.copy_from_slice(frame.data.as_ref());
+                } else {
+                    crop(&frame, &mut cropped, zoom, view);
+                }
+                if !private {
+                    if let Some(img) = &stamp_image {
+                        img.blend_nv12(
+                            &mut cropped,
+                            overlay_cfg.image.x,
+                            overlay_cfg.image.y,
+                            overlay_cfg.image.opacity,
+                        );
+                    }
+                    if let Some(txt) = &stamp_text {
+                        txt.blend_nv12(
+                            &mut cropped,
+                            overlay_cfg.text.x,
+                            overlay_cfg.text.y,
+                            overlay_cfg.text.opacity,
+                        );
+                    }
+                }
             }
             let bytes = if direct {
                 frame.data.as_ref()
@@ -681,6 +711,8 @@ fn render(shared: Shared, ctx: egui::Context, frames: std::sync::mpsc::Receiver<
         s.center = center;
         s.frame = Some(frame);
         s.desk.display_center = view;
+        s.desk.stamp_text = stamp_text;
+        s.desk.stamp_image = stamp_image;
         if center == dest && zoom == goal {
             s.desk.ease = false;
         }
